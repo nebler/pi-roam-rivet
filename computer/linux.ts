@@ -73,7 +73,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 		isStopping: () => stopping,
 		async stop(forGood) {
 			stopping = true;
-			await (forGood ? provider.destroy!(c, id) : provider.suspend!(c, id));
+			await inTurn(() => (forGood ? provider.destroy!(c, id) : provider.suspend!(c, id))); // after the file calls it took
 		},
 	};
 }

@@ -21,7 +21,12 @@ function giveUp(why: string): never {
 const { bavail, bsize } = statfsSync(storage);
 if (bavail * bsize < 4 * 1024 ** 3) giveUp("it needs 4 GB of free disk space on the device that runs Pi Roam");
 const image = process.env.COMPUTER_IMAGE;
-if (image && spawnSync("docker", ["image", "inspect", image]).status !== 0) giveUp(`Docker isn't running, or has no image called ${image}`);
+if (image) {
+	const works = (...command: string[]) => spawnSync("docker", command).status === 0;
+	// In this order, because after a while without work Docker Desktop at first denies that it has the image.
+	if (!works("ps", "--all")) giveUp("Docker isn't running on the device that runs Pi Roam");
+	if (!works("image", "inspect", image)) giveUp(`Docker has no image called ${image}`);
+}
 
 /** A value that is made once and then kept in a file. */
 async function kept(name: string, make: () => string | Promise<string>): Promise<string> {
