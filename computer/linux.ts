@@ -25,7 +25,12 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 	const { id } = row;
 	const sandbox = await provider.connect(c, id);
 	if (!sandbox) throw new Error("The computer's container was deleted, and its files with it");
-	await fence(id);
+	try {
+		await fence(id);
+	} catch (error) {
+		await provider.suspend!(c, id);
+		throw error;
+	}
 
 	/** Runs a small script in the container and gives its output. */
 	async function sh(script: string, ...args: string[]): Promise<string> {
@@ -80,8 +85,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
 
-/** Docker lets a container reach this machine, even its localhost. This closes that, and every private network, until the
- * container stops. Only root could open it again, and programs on the computer can't become root. */
+/** Limit outbound connections before accepting calls. See README for the exceptions. */
 async function fence(id: string): Promise<void> {
 	const container = await docker("ps", "--quiet", "--filter", `label=${DOCKER_SANDBOX_LABEL}=${id}`);
 	await docker("update", "--memory", "4g", "--memory-swap", "4g", "--pids-limit", "2000", container);

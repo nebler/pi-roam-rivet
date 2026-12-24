@@ -2,8 +2,8 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import { createClient } from "rivetkit/client";
-import type { Send } from "./computer/client.ts";
-import { FALLING_ASLEEP, pack } from "./computer/wire.ts";
+import { openComputer, type Send } from "./computer/client.ts";
+import { FALLING_ASLEEP } from "./computer/wire.ts";
 
 export type State = "awake" | "asleep" | "starting" | "new" | "unknown";
 
@@ -97,7 +97,7 @@ export class HostProcess {
 		const actor = await this.#find(rivet, key);
 		if (!actor) return;
 		// Rivet doesn't tell a sleeping actor that it is deleted, and a Linux computer must delete its container. So wake it.
-		await this.sendTo(key)("stat", pack({ path: "/" }));
+		await openComputer(this.sendTo(key)).stat("/", false); // let Roam retry if waking failed
 		await this.#engine(rivet, "DELETE", `/actors/${actor.actor_id}?namespace=default`);
 	}
 
