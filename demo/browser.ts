@@ -34,6 +34,7 @@ export async function openRoam(link: string, deviceScaleFactor = 1) {
 		},
 		/** Picks the model of the open, still empty chat. */
 		async chooseModel(name: string) {
+			if (await page.locator("button", { hasText: name }).last().isVisible()) return;
 			await page.locator("button", { hasText: "(OpenAI)" }).last().click();
 			await page.keyboard.type(name);
 			await page.getByRole("option", { name }).or(text(name)).first().click();

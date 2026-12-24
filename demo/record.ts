@@ -1,6 +1,7 @@
 // Records Pi Roam's own page while a real agent works: node demo/record.ts <name> "<message>" ["<later message>" …]
 // Pictures go to demo/takes/<name>, with the time of each, what was sent and how the computer's state changed.
 // Before each later message it waits until the computer sleeps. With CHAT=<address> it goes on in that chat.
+// With COMPUTER_IMAGE=<image> it makes a new computer first, a Linux one. MODEL=<name> is another model than usual.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { until, wait } from "../test/kit.ts";
@@ -40,8 +41,9 @@ if (import.meta.main) {
 		await r.page.goto(new URL(roam.link).origin + process.env.CHAT);
 		await r.page.locator("[data-rivet-chat-state=asleep]").waitFor({ timeout: 90_000 });
 	} else {
+		if (process.env.COMPUTER_IMAGE) await r.makeComputer();
 		await r.newChat();
-		await r.chooseModel("GPT-6.3 Astra");
+		await r.chooseModel(process.env.MODEL ?? "GPT-6.3 Astra");
 	}
 	const film = await camera(r.page, join(import.meta.dirname, "takes", name));
 	let last: string | null = null;
@@ -60,8 +62,9 @@ if (import.meta.main) {
 			await wait(500);
 			await r.send();
 			film.note("sent");
-			await wait(1500);
-			await r.page.locator("[data-composer-stop]").waitFor({ state: "detached", timeout: LONGEST });
+			const working = r.page.locator("[data-composer-stop]");
+			await working.waitFor({ timeout: 30_000 });
+			await working.waitFor({ state: "detached", timeout: LONGEST });
 			film.note("done");
 			await wait(3000);
 		}

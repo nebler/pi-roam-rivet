@@ -1,9 +1,10 @@
 // A Pi Roam to keep, with this plugin and a real model: node demo/roam.ts [stop]. It lives in FOLDER with its sign-in.
+// Its path must be short. ROAM=<folder> chooses another.
 import { existsSync } from "node:fs";
 import { openRoam } from "./browser.ts";
 import { stage } from "./stage.ts";
 
-export const FOLDER = "/tmp/rivet-demo-kept";
+export const FOLDER = process.env.ROAM ?? "/tmp/rivet-demo-kept";
 
 if (import.meta.main) {
 	const isNew = !existsSync(FOLDER);

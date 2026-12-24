@@ -1,5 +1,6 @@
 // A stand-in for a language model, for a demo that goes the same way every time. It speaks OpenAI's protocol and only
 // decides what to do next. The files, the commands and their output are real.
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 export const SETUP = "Set up the shop.";
@@ -27,7 +28,19 @@ test("coffee and cake", async () => {
 
 export type Step = { tool: string; args: any } | { say: string };
 const runTests = { tool: "bash", args: { command: "node --test" } };
+const bash = (command: string): Step => ({ tool: "bash", args: { command } });
 const script: Record<string, Step[]> = {
+	"Try out Blood": [ // to try the recorder; what demo/try-blood.ts does too
+		bash("curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh"),
+		bash("export PATH=~/.blood/bin:$PATH; blood new planet && cd planet && blood test && blood run"),
+		{ tool: "write", args: { path: "planet/main.blood", content: readFileSync(new URL("blood/planet.blood", import.meta.url), "utf8") } },
+		bash("export PATH=~/.blood/bin:$PATH; cd planet && blood test && blood run"),
+		{ say: "Blood works here. The program in planet draws planet.svg." },
+	],
+	"Is it still there": [
+		bash("export PATH=~/.blood/bin:$PATH; cd planet && ls && blood run"),
+		{ say: "Yes. The files are still there and the program still runs." },
+	],
 	[SETUP]: [
 		{ tool: "write", args: { path: "package.json", content: '{ "type": "module" }\n' } },
 		{ tool: "write", args: { path: "total.js", content: BEFORE } },

@@ -41,6 +41,11 @@ export function stage({ model, folder: kept, sleepMs = 5000 }: Options) {
 	if (model) writeFileSync(join(config, "models.json"), JSON.stringify({
 		providers: { demo: { name: model.name, api: "openai-completions", baseUrl: model.baseUrl, apiKey: model.apiKey, models: [{ id: model.name, name: model.name }] } },
 	}));
+	if (!isNew) { // the plugin may have changed since, and the server reads its settings only when it starts
+		roam("stop");
+		rmSync(at("plugin"), { recursive: true, force: true });
+		copyPlugin(at("plugin"));
+	}
 	const link = /http:\S+/.exec(roam("start", "--port", "0"))![0];
 	if (isNew) roam("plugin", "install", at("plugin"), "--yes");
 
