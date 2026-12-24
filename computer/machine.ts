@@ -1,17 +1,43 @@
-// Starts agentOS for one computer, with its home folder on the disk of disk.ts and git, curl and ripgrep installed.
+// What a computer is made of. The usual kind is here: agentOS, with its home folder on the disk of disk.ts and git, curl
+// and ripgrep installed.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { AgentOs } from "@rivet-dev/agentos";
 import type { RawAccess } from "rivetkit/db";
 import { HOME } from "./client.ts";
 import { openDisk } from "./disk.ts";
+import { asComputerError, changes, reads } from "./files.ts";
 import { toolFiles } from "./tools.ts";
+import { ERR, OUT } from "./wire.ts";
 
 const USER = 1000; // agentOS runs programs as this user
 
-export type Machine = Awaited<ReturnType<typeof startMachine>>;
+export type Program = { command: string | string[]; cwd: string; env?: Record<string, string> };
 
-export async function startMachine(db: RawAccess) {
+export type Machine = {
+	/** Does one file call. */
+	call(op: string, args: any, data: Uint8Array): Promise<unknown>;
+	/** Runs a program to its end and gives its exit code. `tell` gets its output, `signal` stops it. */
+	run(program: Program, signal: AbortSignal, tell: (kind: number, data: Uint8Array) => void): Promise<number>;
+	save(): Promise<void>;
+	isStopping(): boolean;
+	stop(forGood?: boolean): Promise<void>;
+};
+
+/** What files.ts works on. */
+export type AgentOsFiles = { fs: any; vm: AgentOs };
+
+/** Work given to the result runs one after another. */
+export function oneByOne() {
+	let last: Promise<unknown> = Promise.resolve();
+	return <T>(work: () => Promise<T>): Promise<T> => {
+		const result = last.then(work);
+		last = result.catch(() => {});
+		return result;
+	};
+}
+
+export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	const awake = process.env.COMPUTERS_AWAKE!; // host.ts sets and empties it
 	mkdirSync(awake, { recursive: true });
 	const folder = mkdtempSync(join(awake, "computer-"));
@@ -44,18 +70,37 @@ export async function startMachine(db: RawAccess) {
 		for (const path of await toolFiles()) await vm.software.install({ type: "path", path });
 	}
 
-	let last: Promise<unknown> = Promise.resolve();
-	/** Our own changes and the saves run one after another, so that no save sees half a change. */
-	function inTurn<T>(work: () => Promise<T>): Promise<T> {
-		const result = last.then(work);
-		last = result.catch(() => {});
-		return result;
-	}
+	const inTurn = oneByOne(); // our own changes and the saves, so that no save sees half a change
 	const save = () => inTurn(() => disk.save());
 	let stopping = false;
 
 	return {
-		fs, vm, tools, inTurn, save,
+		async call(op, args, data) {
+			if (Object.hasOwn(reads, op)) return reads[op]!({ fs, vm }, args, data);
+			if (!Object.hasOwn(changes, op)) throw new Error(`No such call: ${op}`);
+			const result = await inTurn(() => changes[op]!({ fs, vm }, args, data));
+			await save();
+			return result;
+		},
+		async run({ command, cwd, env }, signal, tell) {
+			await tools;
+			const [program, ...args] = typeof command === "string" ? ["sh", "-c", command] : command;
+			const { pid } = await vm.process.spawn(program!, args, {
+				cwd,
+				...(env && { env }),
+				onStdout: (data: Uint8Array) => tell(OUT, data),
+				onStderr: (data: Uint8Array) => tell(ERR, data),
+			});
+			const stop = () => void vm.process.kill(pid).catch(() => {}); // it may have just ended
+			if (signal.aborted) stop();
+			signal.addEventListener("abort", stop, { once: true });
+			await vm.process.closeStdin(pid).catch(() => {}); // the same
+			return vm.process.wait(pid).then(
+				({ exitCode, exitSignal }) => exitCode ?? 128 + (exitSignal ?? 0),
+				(error) => { tell(ERR, Buffer.from(`${asComputerError(error).message}\n`)); return 127; }, // no such program
+			);
+		},
+		save,
 		isStopping: () => stopping,
 		async stop() {
 			stopping = true;

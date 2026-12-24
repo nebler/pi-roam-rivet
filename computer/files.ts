@@ -1,11 +1,11 @@
 // The file calls of a computer, on agentOS's file system.
 import { posix } from "node:path";
 import { ComputerError, type Entry, type ErrorCode } from "./client.ts";
-import type { Machine } from "./machine.ts";
+import type { AgentOsFiles } from "./machine.ts";
 
 const MB = 1024 * 1024;
 
-type FileCall = (machine: Machine, args: any, data: Uint8Array) => Promise<unknown>;
+type FileCall = (machine: AgentOsFiles, args: any, data: Uint8Array) => Promise<unknown>;
 
 export const reads: Record<string, FileCall> = {
 	stat: async ({ fs }, { path, follow }) => entry(path, follow ? await fs.stat(path) : await fs.lstat(path)),
@@ -70,7 +70,7 @@ export const changes: Record<string, FileCall> = {
 	rename: ({ fs }, { from, to }) => fs.rename(from, to),
 };
 
-async function list(machine: Machine, { path }: { path: string }): Promise<Entry[]> {
+async function list(machine: AgentOsFiles, { path }: { path: string }): Promise<Entry[]> {
 	const names: string[] = (await machine.fs.readDir(path)).filter((name: string) => name !== "." && name !== "..");
 	const entries: Entry[] = [];
 	for (let at = 0; at < names.length; at += 32) { // agentOS refuses more than 1000 calls at once
@@ -84,7 +84,7 @@ async function list(machine: Machine, { path }: { path: string }): Promise<Entry
 }
 
 /** What is at `path`, or nothing. */
-async function look({ fs }: Machine, path: string, follow: boolean): Promise<any> {
+async function look({ fs }: AgentOsFiles, path: string, follow: boolean): Promise<any> {
 	try {
 		return follow ? await fs.stat(path) : await fs.lstat(path);
 	} catch (error) {
