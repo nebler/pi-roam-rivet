@@ -6,25 +6,23 @@ import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { DOCKER_SANDBOX_LABEL } from "@rivet-dev/sandbox-adapter/docker";
 import { type Computer, HOME, PART } from "../computer/client.ts";
-import { run, until, wait, world } from "./kit.ts";
+import { newContainers, run, until, wait, world } from "./kit.ts";
 
 const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const containers = () => docker("ps", "--all", "--quiet", "--filter", `label=${DOCKER_SANDBOX_LABEL}`).split("\n").filter(Boolean);
 
 type World = Awaited<ReturnType<typeof world>>;
-/** Gives the check a computer and its container, and deletes both at the end. */
+/** Gives the check a computer and its container. */
 function part(name: string, sleepMs: number, check: (c: Computer, w: World, container: string) => Promise<void>) {
 	test(name, { timeout: 150_000, skip: !process.env.COMPUTER_IMAGE && "COMPUTER_IMAGE isn't set" }, async () => {
-		const w = await world(sleepMs), before = containers();
+		const w = await world(sleepMs), containers = newContainers();
 		const c = w.computer("linux");
 		try {
 			await c.list(HOME);
-			await check(c, w, containers().find((id) => !before.includes(id))!);
+			await check(c, w, containers.list()[0]!);
 		} finally {
-			for (const id of containers()) if (!before.includes(id)) docker("rm", "--force", id);
 			await w.end();
+			containers.remove();
 		}
 	});
 }
@@ -95,7 +93,7 @@ part("sleep", 1500, async (c, w, container) => {
 	assert.equal(await text(c, "n"), "n".repeat(6));
 	await w.asleep("linux");
 	await w.destroy("linux");
-	await until("deleted", () => !containers().some((id) => container.startsWith(id)));
+	assert.throws(() => status(container), /No such object/, "its container is deleted");
 });
 
 part("kill", 10_000, async (c, w, container) => {

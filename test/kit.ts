@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DOCKER_SANDBOX_LABEL } from "@rivet-dev/sandbox-adapter/docker";
 import { type Computer, HOME, openComputer } from "../computer/client.ts";
 import { HostProcess } from "../host-process.ts";
 
@@ -48,6 +49,16 @@ export async function world(sleepMs: number) {
 			rmSync(folder, { recursive: true, force: true });
 		},
 	};
+}
+
+/** The containers of Linux computers made after this call. Without COMPUTER_IMAGE there are none. */
+export function newContainers() {
+	const image = process.env.COMPUTER_IMAGE;
+	const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" });
+	const all = () => (image ? docker("ps", "--all", "--quiet", "--filter", `ancestor=${image}`, "--filter", `label=${DOCKER_SANDBOX_LABEL}`).split("\n").filter(Boolean) : []);
+	const before = all();
+	const list = () => all().filter((id) => !before.includes(id));
+	return { list, remove: () => list().forEach((id) => docker("rm", "--force", id)) };
 }
 
 /** Runs a command to its end. */

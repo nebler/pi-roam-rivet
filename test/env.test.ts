@@ -12,7 +12,10 @@ import { world } from "./kit.ts";
 const onLinux = Boolean(process.env.COMPUTER_IMAGE);
 const w = await world(60_000);
 const computer = w.computer("env");
-after(() => w.end());
+after(async () => {
+	await w.destroy("env");
+	await w.end();
+});
 
 function errorCode(result: { ok: true } | { ok: false; error: { code: string } }) {
 	return result.ok ? undefined : result.error.code;

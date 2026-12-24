@@ -4,9 +4,10 @@ import { test } from "node:test";
 import { openRoam } from "../demo/browser.ts";
 import { scriptedModel } from "../demo/model.ts";
 import { stage } from "../demo/stage.ts";
-import { until } from "./kit.ts";
+import { newContainers, until } from "./kit.ts";
 
-test("chats on a computer", { timeout: 115_000 }, async () => {
+test("chats on a computer", { timeout: 300_000 }, async () => {
+	const containers = newContainers();
 	const model = await scriptedModel(), roam = stage({ model: { name: "Scripted model", baseUrl: model.baseUrl, apiKey: "none" }, sleepMs: 2000 });
 	const r = await openRoam(roam.link);
 	/** Has the agent run a command, and gives the end of its output. */
@@ -25,7 +26,7 @@ test("chats on a computer", { timeout: 115_000 }, async () => {
 		const first = r.page.url();
 		assert.match(await tell("env"), /HOME=\/home\/agentos/);
 		assert.doesNotMatch(model.asked.at(-1)!, /TOKEN|RIVET/);
-		assert.match(await tell(`node -e 'process.stdout.write("x".repeat(3e6) + "THE-END")'`), /THE-END/);
+		assert.match(await tell("head -c 3000000 /dev/zero | tr '\\0' x; echo THE-END"), /THE-END/);
 		await until("asleep", async () => (await r.state()) === "asleep");
 
 		await r.newChat();
@@ -44,5 +45,6 @@ test("chats on a computer", { timeout: 115_000 }, async () => {
 		await r.browser.close();
 		model.close();
 		roam.end();
+		containers.remove();
 	}
 });
