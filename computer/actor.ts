@@ -1,9 +1,10 @@
-// One computer is one Rivet actor. It starts agentOS when it wakes, and stops it when it sleeps.
+// One computer is one Rivet actor. It starts agentOS or a Linux container when it wakes, and stops it when it sleeps.
 import { actor } from "rivetkit";
 import { db } from "rivetkit/db";
 import { TABLES } from "./disk.ts";
 import { ComputerError, type Entry } from "./client.ts";
 import { asComputerError } from "./files.ts";
+import { CONTAINER_TABLE, startLinux } from "./linux.ts";
 import { type Machine, type Program, startAgentOs } from "./machine.ts";
 import { ALIVE, EXIT, FALLING_ASLEEP, frame, unpack } from "./wire.ts";
 
@@ -15,18 +16,18 @@ export const computer = actor({
 		sleepGracePeriod: 60_000, // saving the files at sleep may take a while
 		createVarsTimeout: 120_000,
 	},
-	state: {},
+	createState: () => ({ image: process.env.COMPUTER_IMAGE ?? "" }), // a computer stays the kind it was made as
 	db: db({
 		onMigrate: async (tables) => {
 			await tables.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, at INTEGER)");
-			for (const table of TABLES) await tables.execute(table);
+			for (const table of [...TABLES, CONTAINER_TABLE]) await tables.execute(table);
 		},
 	}),
 	createVars: async (c): Promise<{ machine: Machine }> => ({
-		machine: await startAgentOs(c.db),
+		machine: await (c.state.image ? startLinux(c, c.state.image) : startAgentOs(c.db)),
 	}),
 	onSleep: (c) => c.vars.machine.stop(),
-	onDestroy: (c) => c.vars.machine.stop(),
+	onDestroy: (c) => c.vars.machine.stop(true),
 
 	async onRequest(c, request) {
 		const { machine } = c.vars;

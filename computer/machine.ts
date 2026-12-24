@@ -1,5 +1,5 @@
 // What a computer is made of. The usual kind is here: agentOS, with its home folder on the disk of disk.ts and git, curl
-// and ripgrep installed.
+// and ripgrep installed. The other kind is in linux.ts.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { AgentOs } from "@rivet-dev/agentos";

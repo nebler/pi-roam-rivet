@@ -3,7 +3,7 @@ import { type ChildProcess, fork } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import { createClient } from "rivetkit/client";
 import type { Send } from "./computer/client.ts";
-import { FALLING_ASLEEP } from "./computer/wire.ts";
+import { FALLING_ASLEEP, pack } from "./computer/wire.ts";
 
 export type State = "awake" | "asleep" | "starting" | "new" | "unknown";
 
@@ -95,7 +95,10 @@ export class HostProcess {
 	async destroy(key: string): Promise<void> {
 		const rivet = await this.#connect();
 		const actor = await this.#find(rivet, key);
-		if (actor) await this.#engine(rivet, "DELETE", `/actors/${actor.actor_id}?namespace=default`);
+		if (!actor) return;
+		// Rivet doesn't tell a sleeping actor that it is deleted, and a Linux computer must delete its container. So wake it.
+		await this.sendTo(key)("stat", pack({ path: "/" }));
+		await this.#engine(rivet, "DELETE", `/actors/${actor.actor_id}?namespace=default`);
 	}
 
 	async #find(rivet: Rivet, key: string): Promise<any> {

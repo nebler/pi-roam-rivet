@@ -189,7 +189,7 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 			...(inheritEnv && options.env && { env }),
 			async onOutput(stream, data) {
 				started = true;
-				if (typeof command !== "string") noProgram ||= Buffer.from(data).includes("ENOENT: command not found on sidecar path");
+				if (typeof command !== "string") noProgram ||= NO_PROGRAM.test(Buffer.from(data).toString());
 				await keep(data);
 				show(stream, data);
 			},
@@ -211,6 +211,8 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 		clearTimeout(timer);
 	}
 }
+
+const NO_PROGRAM = /ENOENT: command not found on sidecar path|^\/bin\/sh: 1: .*: not found/; // agentOS says the first, Linux the second
 
 const isCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
 

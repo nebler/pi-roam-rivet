@@ -1,5 +1,7 @@
 // Runs Rivet and the computers in it. The plugin starts this program (host-process.ts) and is told where Rivet is.
-//   STORAGE   the folder for Rivet's data, which holds the computers' files
+//   STORAGE          the folder for Rivet's data, which holds the computers' files
+//   COMPUTER_IMAGE   if set, new computers are Linux containers of this Docker image, and Docker keeps their files
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -12,11 +14,14 @@ process.env.RIVET_LOG_LEVEL ??= "error";
 process.env.COMPUTERS_AWAKE = join(storage, "awake");
 rmSync(process.env.COMPUTERS_AWAKE, { recursive: true, force: true }); // left by a host that was killed; Rivet has the files
 
-const { bavail, bsize } = statfsSync(storage);
-if (bavail * bsize < 4 * 1024 ** 3) {
-	process.send?.({ problem: "The computer can't start: it needs 4 GB of free disk space on the device that runs Pi Roam" });
+function giveUp(why: string): never {
+	process.send?.({ problem: `The computer can't start: ${why}` });
 	process.exit(1);
 }
+const { bavail, bsize } = statfsSync(storage);
+if (bavail * bsize < 4 * 1024 ** 3) giveUp("it needs 4 GB of free disk space on the device that runs Pi Roam");
+const image = process.env.COMPUTER_IMAGE;
+if (image && spawnSync("docker", ["image", "inspect", image]).status !== 0) giveUp(`Docker isn't running, or has no image called ${image}`);
 
 /** A value that is made once and then kept in a file. */
 async function kept(name: string, make: () => string | Promise<string>): Promise<string> {

@@ -1,0 +1,120 @@
+// The other kind of computer: Linux in a Docker container, for programs that agentOS can't run.
+// Rivet's own Docker provider makes the container, starts it at wake, stops it at sleep and deletes it at the end:
+// https://rivet.dev/docs/actors/agents/sandbox-providers
+import { execFile } from "node:child_process";
+import { networkInterfaces } from "node:os";
+import { posix } from "node:path";
+import { promisify } from "node:util";
+import type { SandboxActorContext } from "@rivet-dev/sandbox-adapter";
+import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter/docker";
+import type { RawAccess } from "rivetkit/db";
+import { ComputerError, type Entry, type ErrorCode, HOME } from "./client.ts";
+import { type Machine, oneByOne } from "./machine.ts";
+import { OUT } from "./wire.ts";
+
+export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, once there is a container
+
+export async function startLinux(c: SandboxActorContext & { db: RawAccess }, image: string): Promise<Machine> {
+	const provider = dockerProvider({ image, cwd: HOME });
+	let [row] = await c.db.execute<{ id: string }>("SELECT id FROM container");
+	if (row) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
+	else {
+		row = { id: await provider.create(c) };
+		await c.db.execute("INSERT INTO container VALUES (?)", row.id);
+	}
+	const { id } = row;
+	const sandbox = await provider.connect(c, id);
+	if (!sandbox) throw new Error("The computer's container was deleted, and its files with it");
+	await fence(id);
+
+	/** Runs a small script in the container and gives its output. */
+	async function sh(script: string, ...args: string[]): Promise<string> {
+		const command = quote(["bash", "-c", `set -eo pipefail; ${script}`, "bash", ...args]);
+		const { exitCode, stdout, stderr } = await sandbox!.exec(command, { cwd: "/" });
+		if (exitCode !== 0) throw new ComputerError(codeOf(stderr), stderr.trim());
+		return stdout;
+	}
+	/** The provider writes only text, so bytes travel as base64. */
+	async function put(into: ">" | ">>", path: string, data: Uint8Array): Promise<void> {
+		const text = `/tmp/${crypto.randomUUID()}`;
+		await sandbox!.writeFile(text, Buffer.from(data).toString("base64"));
+		await sh(`trap 'rm "$2"' EXIT; mkdir -p "$(dirname "$1")"; base64 -d "$2" ${into} "$1"`, path, text);
+	}
+
+	const files: Record<string, (args: any, data: Uint8Array) => Promise<unknown>> = {
+		stat: async ({ path, follow }) => entries(follow
+			? await sh(`realpath -e "$1" >/dev/null; find -L "$1" -maxdepth 0 ${PRINT}`, path)
+			: await sh(`find "$1" -maxdepth 0 ${PRINT}`, path))[0],
+		list: async ({ path }) => entries(await sh(`find "$1/" -mindepth 1 -maxdepth 1 ${PRINT}`, path)),
+		realpath: async ({ path }) => (await sh('realpath -ez "$1"', path)).slice(0, -1),
+		read: async ({ path, offset, length }) => Buffer.from(await sh('dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none | base64 -w0', path, `${offset}`, `${length}`), "base64"),
+		write: ({ path }, data) => put(">", path, data),
+		append: ({ path }, data) => put(">>", path, data),
+		truncate: ({ path, size }) => sh('file=$(realpath -e "$1"); truncate -s "$2" "$file"', path, `${size}`),
+		mkdir: ({ path, recursive }) => sh(`mkdir ${recursive ? "-p" : ""} "$1"`, path),
+		remove: ({ path, recursive, force }) => sh(`rm -d ${recursive ? "-r" : ""} ${force ? "-f" : ""} "$1"`, path),
+		rename: ({ from, to }) => sh('mv -fT "$1" "$2"', from, to),
+	};
+
+	const inTurn = oneByOne();
+	let stopping = false;
+	return {
+		async call(op, args, data) {
+			if (!Object.hasOwn(files, op)) throw new Error(`No such call: ${op}`);
+			return inTurn(() => files[op]!(args, data));
+		},
+		/** The provider gives a program's output and errors as one stream. */
+		async run({ command, cwd, env }, signal, tell) {
+			const line = quote(typeof command === "string" ? ["bash", "-c", command] : command);
+			const { exitCode } = await sandbox.exec(line, { cwd, ...(env && { env }), signal, onData: (data) => tell(OUT, data) });
+			return exitCode ?? 137;
+		},
+		save: async () => {}, // Docker keeps the files
+		isStopping: () => stopping,
+		async stop(forGood) {
+			stopping = true;
+			await (forGood ? provider.destroy!(c, id) : provider.suspend!(c, id));
+		},
+	};
+}
+
+const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
+
+/** Docker lets a container reach this machine, even its localhost. This closes that, and every private network, until the
+ * container stops. Only root could open it again, and programs on the computer can't become root. */
+async function fence(id: string): Promise<void> {
+	const container = await docker("ps", "--quiet", "--filter", `label=${DOCKER_SANDBOX_LABEL}=${id}`);
+	await docker("update", "--memory", "4g", "--memory-swap", "4g", "--pids-limit", "2000", container);
+	const here = Object.values(networkInterfaces()).flat().filter((at) => at?.family === "IPv4").map((at) => at!.address);
+	await docker("exec", "--privileged", "--user", "root", container, "sh", "-ec", `
+		iptables -P OUTPUT DROP
+		ip6tables -P OUTPUT DROP
+		iptables -A OUTPUT -o lo -j ACCEPT
+		for dns in $(awk '$1 == "nameserver" { print $2 }' /etc/resolv.conf); do iptables -A OUTPUT -d $dns -p udp --dport 53 -j ACCEPT; done
+		for net in "$@"; do iptables -A OUTPUT -d $net -j REJECT; done
+		iptables -A OUTPUT -j ACCEPT`,
+		"sh", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", ...here);
+}
+
+const quote = (words: readonly string[]) => words.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
+
+const PRINT = String.raw`-printf '%y\0%s\0%T@\0%p\0'`;
+
+function entries(printed: string): Entry[] {
+	const found: Entry[] = [], words = printed.split("\0");
+	for (let at = 0; at + 4 < words.length; at += 4) {
+		const [type, size, seconds, path] = words.slice(at, at + 4) as [string, string, string, string];
+		const kind = type === "d" ? "directory" : type === "l" ? "symlink" : "file";
+		found.push({ name: posix.basename(path), path: posix.normalize(path), kind, size: Number(size), mtimeMs: Number(seconds) * 1000 });
+	}
+	return found.sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+
+const ERRORS: [RegExp, ErrorCode][] = [
+	[/No such file or directory/, "not_found"],
+	[/Not a directory/, "not_directory"],
+	[/Is a directory/, "is_directory"],
+	[/Permission denied|not permitted/, "permission_denied"],
+	[/File exists|not empty|Too many levels/, "invalid"],
+];
+const codeOf = (message: string): ErrorCode => ERRORS.find(([words]) => words.test(message))?.[1] ?? "unknown";
