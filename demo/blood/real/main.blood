@@ -1,0 +1,160 @@
+namespace hemorrhage
+
+fn word(mut v: Vec<u8>, n: u32) {
+    v.push((n >> 24).to_u8())
+    v.push((n >> 16).to_u8())
+    v.push((n >> 8).to_u8())
+    v.push(n.to_u8())
+}
+fn chunk(mut v: Vec<u8>, tag: [u8], data: [u8]) {
+    word(mut v, data.len.to_u32())
+    v.push_bytes(tag)
+    v.push_bytes(data)
+    word(mut v, std.hash.crc32_from(std.hash.crc32_from(0, tag), data))
+}
+
+@derive(Copy)
+struct RGB { r: f64, g: f64, b: f64 }
+fn rgb(r: f64, g: f64, b: f64) -> RGB { RGB { r: r, g: g, b: b } }
+fn sq(x: f64) -> f64 { x*x }
+fn sat(x: f64) -> f64 { x.clamp(0.0,1.0) }
+fn mix(a: RGB,b: RGB,t: f64) -> RGB {
+    rgb(a.r+(b.r-a.r)*t,a.g+(b.g-a.g)*t,a.b+(b.b-a.b)*t)
+}
+fn hash(x: f64,y: f64) -> f64 {
+    let n = (x*127.1+y*311.7).sin()*43758.5453
+    n-n.floor()
+}
+fn smooth(t: f64) -> f64 { t*t*(3.0-2.0*t) }
+fn noise(x: f64,y: f64) -> f64 {
+    let i = x.floor()
+    let j = y.floor()
+    let a = smooth(x-i)
+    let b = smooth(y-j)
+    (hash(i,j)*(1.0-a)+hash(i+1.0,j)*a)*(1.0-b)+(hash(i,j+1.0)*(1.0-a)+hash(i+1.0,j+1.0)*a)*b
+}
+fn cloud(x: f64,y: f64) -> f64 {
+    let a = x
+    let b = y
+    let s = 0.0
+    let w = 0.5
+    for _ in 0..7 {
+        s = s + w*noise(a,b)
+        let c = a*1.65-b*1.23
+        b = a*1.23+b*1.65
+        a = c
+        w = w*0.54
+    }
+    s
+}
+// A wet edge, with a reflected strip of light along the left side.
+fn liquid(u: f64, t: f64) -> RGB {
+    let shine = sat(1.0-sq((u+0.63)/0.105))*t
+    let k = sat(0.52-0.44*u+0.19*t-0.48*sq(u)+0.62*sq(sq(u)))
+    rgb(92.0+166.0*k+104.0*shine, 1.0+17.0*k+179.0*shine, 15.0+14.0*k+134.0*shine)
+}
+fn paint(x: f64,y: f64) -> RGB {
+    let r = (x*x+y*y).sqrt()
+    let c = rgb(0.0,0.0,0.0)
+    if r > 1.0 {
+        let glow = 1.0/(1.0+12.0*(r-1.0))
+        let haze = cloud(2.0*x,2.0*y)
+        let light = glow*(0.6+haze)*(1.0-0.36*y)
+        c = rgb(5.0+66.0*light+7.0*haze,6.0+14.0*light,13.0+15.0*light)
+        let sx = x*20.0
+        let sy = y*20.0
+        let i = sx.floor()
+        let j = sy.floor()
+        let power = hash(i,j)
+        if power > 0.79 {
+            let d = sq(sx-i-0.1-0.8*hash(i+1.6,j))+sq(sy-j-0.1-0.8*hash(i,j+1.7))
+            c = mix(c,rgb(255.0,231.0,193.0),sat((power-0.79)*5.5/(1.0+450.0*d)))
+        }
+        let orbit = (x+0.42*y)*(x+0.42*y)+sq((y-0.42*x)*2.65)
+        let line = sat(1.0-(orbit-2.61).abs()*51.0)+0.4*sat(1.0-(orbit-2.77).abs()*63.0)
+        c = mix(c,rgb(255.0,182.0,119.0),line*0.78)
+        let moon = (sq(x-1.15)+sq(y+0.95)).sqrt()
+        if moon < 0.094 { c = mix(rgb(252.0,186.0,120.0),rgb(27.0,15.0,24.0),sat((0.09-(sq(x-1.18)+sq(y+0.93)).sqrt())*400.0)) }
+        if y < 0.0 || x.abs() > 0.96 { return c }
+    }
+    let z = (1.0-r*r).max(0.0).sqrt()
+    let cut = -0.36*x+0.13*z-0.035+0.21*(cloud(5.0*x,3.0)-0.56)
+    let dy = y-cut
+    if r <= 1.0 {
+        let a = 2.4*x+z
+        let b = 3.8*y+1.25*x-0.7*z
+        let warp = cloud(a,b)
+        let rock = cloud(a+2.7*warp,b+3.1*warp)
+        let veins = (rock*21.0+warp*5.0).sin()
+        let land = sat((rock-0.37)*3.9+0.13*veins)
+        let sun = sat(-0.54*x-0.71*y+0.42*z+0.13*(land-0.5))
+        let k = sun.sqrt()*(0.52+0.54*land)
+        let rim = sq(sq(1.0-z))
+        let fire = 1.0/(1.0+sq(dy*6.0))
+        c = rgb(23.0+237.0*k+182.0*rim+74.0*fire,13.0+215.0*k+94.0*rim,26.0+161.0*k+52.0*rim)
+        let wound = dy.abs()/(0.014+0.075*z*(0.38+rock))
+        c = mix(c,rgb(132.0,2.0,19.0),sat(1.7-wound*0.66+0.65*(warp-0.5)))
+        if wound < 1.0 { c = liquid(-dy.abs()*10.0+0.38,warp) }
+        if wound < 0.29 { c = rgb(57.0+53.0*land,0.0,11.0) }
+        if dy < 0.0 && (wound-1.0).abs() < 0.07 { c = rgb(255.0,130.0,79.0) }
+    }
+    if dy < 0.0 || x.abs() > 0.96 { return c }
+    // Each runnel spreads at the wound, narrows, then beads under gravity.
+    for i in 0..31 {
+        let n = i.to_f64()
+        let seed = hash(n,4.0)
+        let center = (n-15.0)*0.059+0.023*(seed-0.5)
+        let dx = x-center
+        if dx.abs() > 0.11 { continue }
+        let width = 0.003+0.024*sq(seed)
+        let end = 0.31+1.48*sq(hash(n,9.0))-0.46*center.abs()
+        if i == 13 { end = 2.01; width = 0.027 }
+        if i == 20 { end = 1.57; width = 0.023 }
+        if i == 6 { end = 1.36; width = 0.016 }
+        let bead = width*1.72
+        let drift = 0.009*(noise(32.0*n,y*9.0)-0.5)*sat(1.0-y)
+        let radius = width*(0.84+0.25*(y*12.0+n).sin()+2.8/(1.0+sq(8.0*dy))+0.9/(1.0+sq((y-end)/(bead*2.0))))
+        let u = (dx+drift)/radius
+        if y > end { u = 2.0 }
+        let v = (y-end)/bead
+        if sq(dx/bead)+sq(v) < 1.0 { u = dx/bead }
+        if end > 1.02 {
+            let drop = (y-end-0.142-0.09*seed)/bead
+            if sq(dx/bead)+sq(drop*0.71) < 0.73 { u = dx/bead*1.16; v = drop }
+        }
+        if u.abs() < 1.0 {
+            let t = 0.16+0.55*sq((19.0*y+n).sin())+0.65*sat(1.0-sq(v+0.34))
+            c = mix(liquid(u,t),rgb(255.0,230.0,191.0),sat(1.0-sq((u+0.48)*5.5)-sq((v+0.42)*3.1)))
+        }
+    }
+    c
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w = 1800u32
+    let h = w*5/4
+    let header: Vec<u8> = []
+    word(mut header,w)
+    word(mut header,h)
+    header.push_bytes(b"\x08\x02\x00\x00\x00")
+    let png: Vec<u8> = []
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    chunk(mut png,b"IHDR",header)
+    let raw: Vec<u8> = []
+    for j in 0..h.to_u64() {
+        raw.push(0)
+        for i in 0..w.to_u64() {
+            let x = (i.to_f64()+0.5)/w.to_f64()*3.2-1.6
+            let y = (j.to_f64()+0.5)/w.to_f64()*3.2-1.53
+            let p = paint(x,y)
+            let grain = (hash(i.to_f64(),j.to_f64())-0.5)*(8.0+p.r*0.12)
+            raw.push((p.r+grain).to_u8())
+            raw.push((p.g+grain).to_u8())
+            raw.push((p.b+grain).to_u8())
+        }
+    }
+    let data = std.compress.deflate.deflate_zlib(raw)
+    chunk(mut png,b"IDAT",data)
+    chunk(mut png,b"IEND",b"")
+    std.sys.Stdio.write_out(png)?
+}

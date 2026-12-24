@@ -7,7 +7,7 @@ The computer sleeps when nobody uses it. The next message wakes it, and its file
 
 [Watch the ZeroLang demo](demo/demo.mp4). The recording is edited and sped up, with captions, a label and a mouse drawn on top. See [the files](demo/made).
 
-The [Blood run](demo/blood/run.txt) is a separate scripted example on Linux. It uses Pi tools and a [supplied program](demo/blood/planet.blood). The rehearsal model follows a script and gives canned answers even if a command fails.
+On a [Linux computer](#a-linux-computer), an agent tried [Blood](https://github.com/anomalyco/blood): it installed the language and [wrote a program](demo/blood/real/main.blood) that drew [a bleeding planet](demo/blood/real/picture.jpg). [What was said](demo/blood/real/chat.md).
 
 This is a rough version that shows the idea. Tested on an Apple silicon Mac with Pi Roam 1.11.0 and Node 26.15.1.
 
