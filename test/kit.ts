@@ -1,9 +1,8 @@
 // A Rivet of its own in a temporary folder, started the way the plugin starts it.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DOCKER_SANDBOX_LABEL } from "@rivet-dev/sandbox-adapter/docker";
 import { type Computer, HOME, openComputer } from "../computer/client.ts";
 import { HostProcess } from "../host-process.ts";
 
@@ -51,14 +50,27 @@ export async function world(sleepMs: number) {
 	};
 }
 
-/** The containers of Linux computers made after this call. Without COMPUTER_IMAGE there are none. */
+/** Label only containers started by this test, even when other tests use the same image. */
 export function newContainers() {
-	const image = process.env.COMPUTER_IMAGE;
+	if (!process.env.COMPUTER_IMAGE) return { list: () => [], remove() {} };
+	const path = process.env.PATH!;
+	const bin = mkdtempSync(join(tmpdir(), "rivet-docker-"));
+	const label = `rivet-test=${crypto.randomUUID()}`;
+	writeFileSync(join(bin, "docker"), `#!/bin/sh
+export PATH="$RIVET_TEST_PATH"
+if [ "$1" = run ]; then shift; exec docker run --label "${label}" "$@"; fi
+exec docker "$@"
+`, { mode: 0o700 });
+	process.env.RIVET_TEST_PATH = path;
+	process.env.PATH = `${bin}:${path}`;
 	const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" });
-	const all = () => (image ? docker("ps", "--all", "--quiet", "--filter", `ancestor=${image}`, "--filter", `label=${DOCKER_SANDBOX_LABEL}`).split("\n").filter(Boolean) : []);
-	const before = all();
-	const list = () => all().filter((id) => !before.includes(id));
-	return { list, remove: () => list().forEach((id) => docker("rm", "--force", id)) };
+	const list = () => docker("ps", "--all", "--quiet", "--filter", `label=${label}`).split("\n").filter(Boolean);
+	return { list, remove() {
+		process.env.PATH = path;
+		delete process.env.RIVET_TEST_PATH;
+		rmSync(bin, { recursive: true, force: true });
+		for (const id of list()) docker("rm", "--force", id);
+	} };
 }
 
 /** Runs a command to its end. */

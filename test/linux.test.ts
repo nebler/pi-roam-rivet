@@ -82,7 +82,9 @@ part("sleep", 1500, async (c, w, container) => {
 		await until("stopped", () => status(container) === "exited");
 		await wait(1500);
 		assert.equal(await w.state("linux"), "asleep", "asking doesn't wake it");
-		assert.equal((await run(c, "cat file; ./program")).stdout, "kept\nran\n");
+		const [a, b] = await Promise.all([run(c, "cat file; ./program"), text(c, "file")]);
+		assert.equal(a.stdout, "kept\nran\n");
+		assert.equal(b, "kept\n");
 		assert.equal(status(container), "running");
 	}
 	assert.equal((await run(c, "sleep 4; echo done")).stdout, "done\n", "a command keeps it awake");
@@ -120,7 +122,7 @@ part("safety", 10_000, async (c, w, container) => { // a command must not reach 
 	const names = ["host.docker.internal", "gateway.docker.internal", "172.17.0.1", "192.168.65.1", "192.168.65.254", ...network];
 	const ask = `for at in ${names.join(" ")}; do for v in -4 -6; do curl -s $v -m 3 http://$at:${port}; done; done; echo end`;
 	try {
-		const usual = await promisify(execFile)("docker", ["run", "--rm", "--name", "rivet-try-open", process.env.COMPUTER_IMAGE!, "sh", "-c", ask]);
+		const usual = await promisify(execFile)("docker", ["run", "--rm", process.env.COMPUTER_IMAGE!, "sh", "-c", ask]);
 		assert.match(usual.stdout, /SECRET/, "a usual container gets there");
 		const { stdout } = await run(c, `${ask}; env; ls /Users /var/run/docker.sock; sudo id; su -c id </dev/null; iptables -F; /usr/sbin/iptables -F; echo end`);
 		assert.match(stdout, /end\n$/);
