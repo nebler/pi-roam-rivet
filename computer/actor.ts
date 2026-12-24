@@ -34,8 +34,7 @@ export const computer = actor({
 		const op = new URL(request.url).pathname.slice(1);
 		try {
 			const { args, data } = unpack(new Uint8Array(await request.arrayBuffer()));
-			// Nothing was done yet, so the call can be made again, which wakes the computer.
-			if (machine.isStopping()) return Response.json({ code: FALLING_ASLEEP }, { status: 400 });
+			if (machine.isStopping()) return fallingAsleep();
 			if (op === "run") return await run(c, args);
 
 			const result = await machine.call(op, args, data);
@@ -47,11 +46,15 @@ export const computer = actor({
 	},
 });
 
+/** Nothing was done yet, so the call can be made again, which wakes the computer. */
+const fallingAsleep = () => Response.json({ code: FALLING_ASLEEP }, { status: 400 });
+
 /** Runs a command. The answer is its output while it runs, and at the end its exit code. */
 async function run(c: any, { id, ...program }: Program & { id: string }): Promise<Response> {
 	const machine: Machine = c.vars.machine;
 	const { kind } = (await machine.call("stat", { path: program.cwd, follow: true }, new Uint8Array())) as Entry;
 	if (kind !== "directory") throw new ComputerError("not_directory", `Not a folder: ${program.cwd}`);
+	if (machine.isStopping()) return fallingAsleep();
 	// If the answer to this call gets lost, it may be sent again. This row makes the second one fail.
 	await c.db.execute("INSERT INTO runs VALUES (?, ?)", id, Date.now());
 	await c.db.execute("DELETE FROM runs WHERE at < ?", Date.now() - 3_600_000);

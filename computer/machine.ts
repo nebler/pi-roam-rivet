@@ -78,9 +78,12 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		async call(op, args, data) {
 			if (Object.hasOwn(reads, op)) return reads[op]!({ fs, vm }, args, data);
 			if (!Object.hasOwn(changes, op)) throw new Error(`No such call: ${op}`);
-			const result = await inTurn(() => changes[op]!({ fs, vm }, args, data));
-			await save();
-			return result;
+			// One turn for both: if the computer is told to sleep meanwhile, it waits for this save.
+			return inTurn(async () => {
+				const result = await changes[op]!({ fs, vm }, args, data);
+				await disk.save();
+				return result;
+			});
 		},
 		async run({ command, cwd, env }, signal, tell) {
 			await tools;
