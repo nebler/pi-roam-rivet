@@ -93,7 +93,8 @@ part("sleep", 1500, async (c, w, container) => {
 	assert.equal(await text(c, "n"), "n".repeat(6));
 	await w.asleep("linux");
 	await w.destroy("linux");
-	assert.throws(() => status(container), /No such object/, "its container is deleted");
+	const containers = () => docker("ps", "--all", "--quiet").split("\n");
+	await until("its container is deleted", () => !containers().includes(container));
 });
 
 part("kill", 10_000, async (c, w, container) => {
