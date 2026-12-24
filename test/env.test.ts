@@ -1,3 +1,4 @@
+// Pi's own tests for machines, on a Rivet computer. With COMPUTER_IMAGE set, on a Linux one.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
@@ -8,6 +9,7 @@ import { HOME } from "../computer/client.ts";
 import { computerEnv } from "../env.ts";
 import { world } from "./kit.ts";
 
+const onLinux = Boolean(process.env.COMPUTER_IMAGE);
 const w = await world(60_000);
 const computer = w.computer("env");
 after(() => w.end());
@@ -97,7 +99,7 @@ test("exec honors inheritEnv and validates cwd and timeout", () => withEnv(async
 	const lines = output.trimEnd().split("\n");
 	assert.ok(lines.includes("TOKEN_FOR_TEST=a b"));
 	const names = lines.map(line => line.split("=")[0]).filter(name => name !== "TOKEN_FOR_TEST");
-	assert.deepEqual(names.sort(), ["HOME", "LOGNAME", "PATH", "PWD", "SHELL", "TMPDIR", "USER"]);
+	assert.deepEqual(names.sort(), onLinux ? [] : ["HOME", "LOGNAME", "PATH", "PWD", "SHELL", "TMPDIR", "USER"]);
 	assert.equal(getOrThrow(await env.exec(["sh", "-c", "exit 127"], undefined, ctx)).exitCode, 127);
 	assert.equal(errorCode(await env.exec("pwd", { cwd: "missing" }, ctx)), "spawn_error");
 	assert.equal(errorCode(await env.exec("pwd", { timeout: -1 }, ctx)), "timeout");
@@ -111,4 +113,10 @@ const cases = createEnvConformance({
 		rejects: async (operation, message) => assert.rejects(operation, (e: Error) => e.message.includes(message)),
 	},
 });
-for (const item of cases) test(item.name, { skip: item.name.startsWith("watch ") && "no file events" }, item.run);
+/** Why a computer can't do what this case asks, if so. */
+function missing(name: string): string | false {
+	if (name.startsWith("watch ")) return "no file events";
+	if (onLinux && name.startsWith("exec reports the stream")) return "Rivet's Docker provider mixes output and errors";
+	return false;
+}
+for (const item of cases) test(item.name, { skip: missing(item.name) }, item.run);

@@ -34,6 +34,7 @@
 	"scripts": {
 		"check": "tsc --noEmit && pi-roam plugin check .",
 		"test": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=2 test/computer.test.ts test/env.test.ts test/roam.test.ts",
+		"test:linux": "node --test --test-concurrency=1 test/linux.test.ts test/env.test.ts",
 		"test:page": "node --test test/page.test.ts",
 		"demo:roam": "node demo/roam.ts",
 		"demo": "node demo/film.ts"
