@@ -1,0 +1,76 @@
+namespace planet
+
+// A planet whose ring bleeds, drawn as dots. `blood run` writes planet.svg.
+
+@derive(Copy, Eq)
+enum Dot { Sky, Pale, Red }
+
+fn in_ellipse(x: i64, y: i64, a: i64, b: i64) -> bool {
+    x * x * b * b + y * y * a * a <= a * a * b * b
+}
+
+/// The ring is a bit tilted, so its height changes with x.
+fn on_ring(x: i64, y: i64) -> bool {
+    let flat = y + x / 6
+    in_ellipse(x, flat, 37, 8) && !in_ellipse(x, flat, 29, 5)
+}
+
+/// How far blood runs down below the ring at x.
+fn drip(x: i64) -> i64 {
+    if x % 3 != 0 { return 0 }
+    (x * x * 7 + 11) % 29
+}
+
+fn bleeds(x: i64, y: i64) -> bool {
+    for up in 1..=drip(x) {
+        if y - up + x / 6 > 0 && on_ring(x, y - up) { return true }
+    }
+    false
+}
+
+/// The dot at x, y. The middle of the planet is 0, 0.
+fn dot(x: i64, y: i64) -> Dot {
+    let planet = in_ellipse(x, y, 20, 20)
+    let in_front = y + x / 6 > 0
+    if on_ring(x, y) && (in_front || !planet) { return .Red }
+    if bleeds(x, y) { return .Red }
+    if planet {
+        let shadow = x + y / 2 + 12
+        let grain = ((x + 64) * 3 + (y + 64) * 5) % 8
+        return if shadow < grain * 5 { .Pale } else { .Sky }
+    }
+    if ((x + 90) * 7919 + (y + 90) * 6101 + x * y * 31) % 89 == 0 { .Pale } else { .Sky }
+}
+
+fn picture() -> str {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-46 -28 92 72\"><rect x=\"-46\" y=\"-28\" width=\"92\" height=\"72\" fill=\"#0b0a0a\"/>\n"
+    for row in 0..70 {
+        for column in 0..90 {
+            let x = column.to_i64() - 45
+            let y = row.to_i64() - 27
+            let color = match dot(x, y) {
+                .Sky => continue
+                .Pale => "#ece5d3"
+                .Red => "#c8102e"
+            }
+            svg.push("<circle cx=\"$x\" cy=\"$y\" r=\".42\" fill=\"$color\"/>\n")
+        }
+    }
+    svg.push("</svg>\n")
+    svg
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.write_text("planet.svg", picture())?
+    std.sys.Stdio.write_out("Drew planet.svg\n")?
+}
+
+test "the ring goes in front of the planet and behind it" {
+    assert dot(0, 6) == .Red
+    assert dot(0, -6) != .Red
+}
+
+test "the ring bleeds" {
+    assert drip(3) > 0
+    assert dot(3, 9) == .Red
+}
