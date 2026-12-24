@@ -64,8 +64,10 @@ test("a chat with Work on the computer uses it; others are refused", { timeout: 
 		await computer.write(`${HOME}/big`, big);
 		assert.equal(Buffer.compare(await computer.read(`${HOME}/big`), big), 0);
 		assert.equal((await run(computer, "head -c 5000000 /dev/zero | tr '\\0' z")).stdout.length, 5_000_000);
-		await run(computer, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 9000; i++) fs.writeFileSync('many/' + i, '')"]);
-		assert.equal((await computer.list(`${HOME}/many`)).length, 9000, "an answer bigger than one message");
+		await run(computer, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 3000; i++) fs.writeFileSync('many/' + 'x'.repeat(200) + i, '')"]);
+		const entries = await computer.list(`${HOME}/many`);
+		assert.equal(entries.length, 3000);
+		assert.ok(Buffer.byteLength(JSON.stringify(entries)) > 1024 ** 2, "an answer bigger than one message");
 		await assert.rejects(computer.read(`${HOME}/none`), (error: any) => error.code === "not_found");
 		const stop = new AbortController();
 		const stopped = run(computer, "sleep 3; echo no > stopped", stop.signal);
