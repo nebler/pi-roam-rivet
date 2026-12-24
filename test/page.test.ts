@@ -26,7 +26,10 @@ test("chats on a computer", { timeout: 300_000 }, async () => {
 		const first = r.page.url();
 		assert.match(await tell("env"), /HOME=\/home\/agentos/);
 		assert.doesNotMatch(model.asked.at(-1)!, /TOKEN|RIVET/);
-		assert.match(await tell("head -c 3000000 /dev/zero | tr '\\0' x; echo THE-END"), /THE-END/);
+		const output = process.env.COMPUTER_IMAGE
+			? "head -c 3000000 /dev/zero | tr '\\0' x; echo THE-END"
+			: `node -e 'process.stdout.write("x".repeat(3e6) + "THE-END")'`;
+		assert.match(await tell(output), /THE-END/);
 		await until("asleep", async () => (await r.state()) === "asleep");
 
 		await r.newChat();
