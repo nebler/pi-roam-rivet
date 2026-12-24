@@ -30,10 +30,34 @@ Then, in Pi Roam:
 
 The plugin starts Rivet itself when a computer is first needed. The first start downloads about 200 MB into `~/.cache/agentos`.
 
+## A Linux computer
+
+agentOS runs JavaScript and WebAssembly. Programs made for Linux, such as the compiler of [Blood](https://github.com/anomalyco/blood), don't start there. For those, a computer can be a Linux container instead. You need Docker:
+
+```sh
+docker build -t rivet-computer-linux computer           # once, in this folder: 940 MB
+COMPUTER_IMAGE=rivet-computer-linux npx pi-roam start   # new computers are Linux ones now
+```
+
+It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer stays the kind it was made as. Everything is in `computer/linux.ts`.
+
+What is different:
+
+- **Docker keeps the files, not the actor.** If somebody deletes the container, they are gone. All of the container is kept, not only the home folder.
+- **It can use the internet, but not the machine it runs on** (tested). Docker alone would let it reach that machine, even its localhost. So at every wake, before anything runs, the actor closes this machine and all private networks to the container.
+- **A container is a weaker wall than agentOS.** Programs run as a normal user who can't become root, with at most 4 GB of memory. The disk they use is not limited.
+- Programs started with `&` run until the computer sleeps.
+- The provider gives a program's output and errors as one stream, and holds all of it in memory until the program ends.
+- If Rivet crashes, the container goes on until the computer is used again. Then it starts anew, and old programs have ended.
+- If Docker doesn't run while you remove a computer, its container is left behind. `docker ps -a` shows it as `rivet-sandbox-…`.
+- Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
+
+**Why not agentOS with [a sandbox attached](https://rivet.dev/agentos/docs/sandboxes)?** That sandbox is deleted when agentOS stops, so its files would be gone after every sleep. And the agent would have to know that some commands need `agentos-sandbox run-command` in front.
+
 ## How it works
 
 ```
-the agent's tools → env.ts → relay.ts → host-process.ts → Rivet → computer/actor.ts → agentOS
+the agent's tools → env.ts → relay.ts → host-process.ts → Rivet → computer/actor.ts → agentOS or Linux
  in the chat's worker          in Roam's server            in computer/host.ts
 ```
 
@@ -44,6 +68,7 @@ Read it in this order:
 | `computer/actor.ts` | The computer: one Rivet actor that answers file and command calls. |
 | `computer/disk.ts` | Keeps the home folder in the actor's own SQLite database. Every change is saved before the call is answered. |
 | `computer/machine.ts`, `files.ts`, `tools.ts` | Start agentOS; read and change its files; add git, curl and ripgrep. |
+| `computer/linux.ts` | The same for a Linux computer. |
 | `computer/host.ts` | The program that runs Rivet. |
 | `host-process.ts` | Starts that program from Roam's server, and again if it stops. |
 | `computer/client.ts` | What a computer can do, and how to ask it. |
@@ -87,7 +112,10 @@ They use a real Rivet and real computers. `page.test.ts` and the demo also need 
 ```sh
 npm test               # the computer, Pi's own tests for machines, and who may use a computer
 npm run test:page      # the real Pi Roam in a browser
+COMPUTER_IMAGE=rivet-computer-linux npm run test:linux   # Linux computers; test:page can be run like this too
 npm run demo:roam      # starts a Pi Roam for the demo; sign in to a model there and make a computer
+COMPUTER_IMAGE=rivet-computer-linux node demo/try-blood.ts   # what an agent would do with Blood, without a model
 node demo/record.ts first "Try out …"   # records a chat; then look.ts for the close-ups
+COMPUTER_IMAGE=rivet-computer-linux node demo/rehearse.ts    # tries the recorder with a scripted model
 npm run demo           # makes demo/demo.mp4 from the recordings
 ```
