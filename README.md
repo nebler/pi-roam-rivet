@@ -44,9 +44,9 @@ It is still a Rivet actor. The actor starts the container when it wakes and stop
 What is different:
 
 - **Docker keeps the files, not the actor.** If somebody deletes the container, they are gone. All of the container is kept, not only the home folder.
-- **Use only with trusted code and the supplied image.** Docker starts its init process and `tail`, and the provider prepares the working directory before the plugin installs network rules. The rules block IPv6 and reject several private IPv4 ranges and the host IPv4 addresses seen at wake. Loopback and DNS have exceptions. This does not guarantee isolation from the host or private networks.
-- Commands run as `agentos` with Docker’s no-new-privileges option. The plugin sets a 4 GiB memory limit and no disk quota.
-- The provider streams output and errors together and also buffers both in the host process. Large outputs can exhaust host memory.
+- **A container is a weaker wall than agentOS, so use it only for code you trust.** At every wake the actor blocks IPv6, private networks and the addresses this machine has at that moment. The internet and DNS stay open. The rules come a moment after the container starts, so they are a precaution, not a guarantee.
+- Commands run as a normal user who can't become root, with at most 4 GiB of memory. The disk they use is not limited.
+- The provider gives a program's output and errors as one stream, and holds all of it in memory until the program ends. A very large output can use up that memory.
 - If Rivet crashes, the container goes on until the computer is used again. Then it starts anew, and old programs have ended.
 - Removal needs Docker running. If waking fails, Roam can retry. `docker ps -a` shows it as `rivet-sandbox-…`.
 - Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
@@ -79,7 +79,14 @@ Read it in this order:
 
 ## How it behaves
 
-The following describes the default agentOS computer.
+This is about the usual agentOS computer. Measured on a busy M-series Mac, with a small home folder:
+
+| | |
+| --- | --- |
+| First command on a new computer, with Rivet's start | 6.7 s |
+| A command while it is awake | 0.06 s |
+| A command while it sleeps, with waking up | 0.5 to 1.4 s |
+| After `kill -9` of Rivet, until the files can be read | 13 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
 - **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep.
 - **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.

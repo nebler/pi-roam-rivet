@@ -33,18 +33,18 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 	}
 
 	/** Runs a small script in the container and gives its output. */
-	async function sh(script: string, ...args: string[]): Promise<string> {
+	const sh = async (script: string, ...args: string[]): Promise<string> => {
 		const command = quote(["bash", "-c", `set -eo pipefail; ${script}`, "bash", ...args]);
-		const { exitCode, stdout, stderr } = await sandbox!.exec(command, { cwd: "/" });
+		const { exitCode, stdout, stderr } = await sandbox.exec(command, { cwd: "/" });
 		if (exitCode !== 0) throw new ComputerError(codeOf(stderr), stderr.trim());
 		return stdout;
-	}
+	};
 	/** The provider writes only text, so bytes travel as base64. */
-	async function put(into: ">" | ">>", path: string, data: Uint8Array): Promise<void> {
+	const put = async (into: ">" | ">>", path: string, data: Uint8Array): Promise<void> => {
 		const text = `/tmp/${crypto.randomUUID()}`;
-		await sandbox!.writeFile(text, Buffer.from(data).toString("base64"));
+		await sandbox.writeFile(text, Buffer.from(data).toString("base64"));
 		await sh(`trap 'rm "$2"' EXIT; mkdir -p "$(dirname "$1")"; base64 -d "$2" ${into} "$1"`, path, text);
-	}
+	};
 
 	const files: Record<string, (args: any, data: Uint8Array) => Promise<unknown>> = {
 		stat: async ({ path, follow }) => entries(follow
@@ -85,7 +85,8 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
 
-/** Limit outbound connections before accepting calls. See README for the exceptions. */
+/** Closes this machine and private networks to the container, and limits its memory. Docker alone would let it in.
+ * The rules end when the container stops, so this happens at every wake. The README says what they don't cover. */
 async function fence(id: string): Promise<void> {
 	const container = await docker("ps", "--quiet", "--filter", `label=${DOCKER_SANDBOX_LABEL}=${id}`);
 	await docker("update", "--memory", "4g", "--memory-swap", "4g", "--pids-limit", "2000", container);

@@ -37,8 +37,8 @@ export function oneByOne() {
 	};
 }
 
-// The sidecar starts lazily at VM creation. Its package cache survives disposal, so put it
-// beside the scratch files we already remove at sleep. TMPDIR is shared by concurrent wakes.
+// agentOS leaves 35 MB in the temporary folder at every start. So it gets one that we delete at sleep.
+// TMPDIR counts for the whole process, so computers start one after another.
 const starting = oneByOne();
 function inTempFolder<T>(folder: string, start: () => Promise<T>) {
 	return starting(async () => {
