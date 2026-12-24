@@ -37,6 +37,22 @@ export function oneByOne() {
 	};
 }
 
+// The sidecar starts lazily at VM creation. Its package cache survives disposal, so put it
+// beside the scratch files we already remove at sleep. TMPDIR is shared by concurrent wakes.
+const starting = oneByOne();
+function inTempFolder<T>(folder: string, start: () => Promise<T>) {
+	return starting(async () => {
+		const previous = process.env.TMPDIR;
+		process.env.TMPDIR = folder;
+		try {
+			return await start();
+		} finally {
+			if (previous === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = previous;
+		}
+	});
+}
+
 export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	const awake = process.env.COMPUTERS_AWAKE!; // host.ts sets and empties it
 	mkdirSync(awake, { recursive: true });
@@ -49,7 +65,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	};
 	const disk = await openDisk(db, folder, flush);
 	const sidecar = await AgentOs.createSidecar(); // agentOS's own process, one for each computer
-	const vm = await AgentOs.create({
+	const vm = await inTempFolder(folder, () => AgentOs.create({
 		sidecar: { kind: "explicit", handle: sidecar },
 		mounts: [{
 			path: HOME,
@@ -60,7 +76,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		}],
 		limits: { resources: { maxFilesystemBytes: 2 ** 30, maxInodeCount: 200_000, maxReaddirEntries: 100_000, maxBlockingReadMs: 86_400_000 } },
 		permissions: { network: "allow" }, // the internet; the host's own localhost stays closed
-	});
+	}));
 	// Private to agentOS: its public file calls have no lstat, pwrite, truncate or readlink.
 	const fs = (vm as any)._vfs();
 	if (disk.isNew) await fs.chown(HOME, USER, USER);

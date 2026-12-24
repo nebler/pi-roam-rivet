@@ -1,7 +1,7 @@
 // The real thing: Rivet, agentOS and one or more computers. Run one part:
 //   node --test --test-name-pattern=sleep test/computer.test.ts
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { test } from "node:test";
@@ -83,6 +83,7 @@ part("sleep", 1000, async (w) => {
 	const big = Buffer.alloc(5_000_000, "big");
 	await c.write(`${HOME}/big`, big);
 	assert.equal(w.awake().length, 1);
+	assert.ok(readdirSync(`${w.folder}/awake/${w.awake()[0]}`).some(name => name.startsWith("agentos-process-package-cache-")));
 	for (let n = 0; n < 2; n++) {
 		await w.asleep("s");
 		assert.deepEqual(w.awake(), [], "no file of a sleeping computer is left outside Rivet");
