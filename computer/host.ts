@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 const storage = resolve(process.env.STORAGE ?? ".computers");
 mkdirSync(storage, { recursive: true });
@@ -23,9 +24,12 @@ if (bavail * bsize < 4 * 1024 ** 3) giveUp("it needs 4 GB of free disk space on 
 const image = process.env.COMPUTER_IMAGE;
 if (image) {
 	const works = (...command: string[]) => spawnSync("docker", command).status === 0;
-	// In this order, because after a while without work Docker Desktop at first denies that it has the image.
 	if (!works("ps", "--all")) giveUp("Docker isn't running on the device that runs Pi Roam");
-	if (!works("image", "inspect", image)) giveUp(`Docker has no image called ${image}`);
+	// After a while without work, Docker Desktop denies for some seconds that it has the image. So ask more than once.
+	for (let tries = 1; !works("image", "inspect", image); tries++) {
+		if (tries === 10) giveUp(`Docker has no image called ${image}`);
+		await setTimeout(1000);
+	}
 }
 
 /** A value that is made once and then kept in a file. */
