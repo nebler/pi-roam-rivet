@@ -1,0 +1,44 @@
+{
+	"name": "pi-roam-rivet",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"dependencies": {
+		"@earendil-works/pi-durable": "1.11.0",
+		"@rivet-dev/agentos": "0.5.0-rc.7",
+		"rivetkit": "^3.1.4",
+		"ws": "^8.23.4"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.11.0"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-roam": "1.11.0",
+		"@types/node": "^26.6.12",
+		"playwright-core": "^1.66.1",
+		"typescript": "^7.1.2"
+	},
+	"overrides": {
+		"@rivet-dev/agentos": {
+			"rivetkit": "$rivetkit"
+		}
+	},
+	"engines": {
+		"node": ">=26.15.1"
+	},
+	"scripts": {
+		"check": "tsc --noEmit && pi-roam plugin check .",
+		"test": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-concurrency=2 test/computer.test.ts test/env.test.ts test/roam.test.ts",
+		"test:page": "node --test test/page.test.ts",
+		"demo:roam": "node demo/roam.ts",
+		"demo": "node demo/film.ts"
+	},
+	"chord": {
+		"external": [
+			"rivetkit"
+		]
+	},
+	"exports": {
+		"./contract": "./contract.ts"
+	}
+}

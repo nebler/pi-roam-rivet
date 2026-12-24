@@ -1,0 +1,1 @@
+Pocket Xenologist catalogs 10,000 tiny aliens. Each specimen has a stable, bilaterally symmetric 9×9 silhouette and two eyes. The exported pixel(seed,x,y) returns 0 for space, 1 for shell or 2 for an eye. The viewer supplies ink, names and a field notebook.

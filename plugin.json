@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "rivet.computer",
+	"version": "0.0.1",
+	"title": "Rivet computer",
+	"description": "A small computer of its own for the agent, kept in a Rivet actor. It sleeps when nobody uses it and keeps its files."
+}

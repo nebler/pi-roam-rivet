@@ -1,0 +1,163 @@
+// The real thing: Rivet, agentOS and one or more computers. Run one part:
+//   node --test --test-name-pattern=sleep test/computer.test.ts
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
+import { test } from "node:test";
+import { type Computer, HOME, PART } from "../computer/client.ts";
+import { run, until, wait, world } from "./kit.ts";
+
+type World = Awaited<ReturnType<typeof world>>;
+function part(name: string, sleepMs: number, check: (w: World) => Promise<void>) {
+	test(name, { timeout: 100_000 }, async () => {
+		const w = await world(sleepMs);
+		try {
+			await check(w);
+		} finally {
+			await w.end();
+		}
+	});
+}
+const text = async (computer: Computer, name: string) => Buffer.from(await computer.read(`${HOME}/${name}`)).toString();
+const code = (wanted: string) => (error: any) => {
+	assert.equal(error.code, wanted, error.message);
+	return true;
+};
+
+part("files", 5000, async (w) => {
+	const c = w.computer("with / odd, ü key");
+	assert.deepEqual(await c.list(HOME), []);
+	for (const size of [0, 1, PART, PART + 1, 20_000_000]) {
+		const data = Buffer.alloc(size, "a1ü\0\n");
+		await c.write(`${HOME}/new folder/ünï 日本`, data);
+		assert.equal(Buffer.compare(await c.read(`${HOME}/new folder/ünï 日本`), data), 0, `${size} bytes`);
+	}
+	assert.equal((await c.list(`${HOME}/new folder`)).length, 1, "no unfinished file is left");
+
+	await Promise.all(["a", "b"].map((letter) => c.append(`${HOME}/log`, Buffer.alloc(PART, letter))));
+	assert.match((await text(c, "log")).replace(/(.)\1+/g, "$1"), /^(ab|ba)$/, "two writers don't mix");
+	const stop = new AbortController();
+	const givenUp = c.write(`${HOME}/log`, Buffer.alloc(20_000_000), stop.signal);
+	setTimeout(() => stop.abort(), 100);
+	await assert.rejects(givenUp);
+	assert.equal((await c.stat(`${HOME}/log`, true)).size, 2 * PART, "a write that is given up leaves the old file");
+
+	await run(c, "mkdir -p a/b; echo hi > a/b/c; ln -s a/b/c link; ln -s nowhere dead");
+	assert.equal(await text(c, "link"), "hi\n");
+	assert.equal(await c.realpath(`${HOME}/link`), `${HOME}/a/b/c`);
+	assert.equal((await c.stat(`${HOME}/dead`, false)).kind, "symlink");
+	await assert.rejects(c.stat(`${HOME}/dead`, true), code("not_found"));
+	await assert.rejects(c.read(`${HOME}/none`), code("not_found"));
+	await assert.rejects(c.read(`${HOME}/a`), code("is_directory"));
+	await assert.rejects(c.list(`${HOME}/log`), code("not_directory"));
+	await assert.rejects(c.mkdir(`${HOME}/no/no`, false), code("not_found"));
+	await assert.rejects(c.remove(`${HOME}/a`, {}), code("invalid"));
+	await c.remove(`${HOME}/a`, { recursive: true });
+	await c.remove(`${HOME}/a`, { force: true });
+
+	await run(c, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 3000; i++) fs.writeFileSync('many/' + i, '')"]);
+	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
+});
+
+part("commands", 5000, async (w) => {
+	const c = w.computer("commands");
+	assert.deepEqual(await run(c, "echo out; echo bad >&2; exit 7"), { code: 7, stdout: "out\n", stderr: "bad\n" });
+	assert.equal((await run(c, ["node", "-e", "console.log(process.argv[1])", "a  b$x"])).stdout, "a  b$x\n");
+	assert.equal((await run(c, "no-such-program")).code, 127);
+	assert.equal((await run(c, "head -c 40000000 /dev/zero | tr '\\0' z")).stdout.length, 40_000_000);
+
+	const stop = new AbortController();
+	setTimeout(() => stop.abort(), 1500);
+	await assert.rejects(run(c, "sleep 5; echo no > never", stop.signal));
+	await wait(5000);
+	await assert.rejects(text(c, "never"), code("not_found"));
+
+	assert.match((await run(c, "git init -q r && cd r && git config user.name a && git config user.email a@b.c && echo 1 > f && git add f && git commit -qm one; git log --oneline; rg -c 1 f; curl --version")).stdout, /one\n1\ncurl/);
+});
+
+part("sleep", 1000, async (w) => {
+	assert.equal(await w.state("s"), "starting"); // Rivet itself
+	const c = w.computer("s");
+	await run(c, "echo kept > file; echo gone > /tmp/file; printf '#!/bin/sh\\necho ran' > program; chmod 755 program");
+	const big = Buffer.alloc(5_000_000, "big");
+	await c.write(`${HOME}/big`, big);
+	assert.equal(w.awake().length, 1);
+	for (let n = 0; n < 2; n++) {
+		await w.asleep("s");
+		assert.deepEqual(w.awake(), [], "no file of a sleeping computer is left outside Rivet");
+		await wait(1500);
+		assert.equal(await w.state("s"), "asleep", "asking doesn't wake it");
+		assert.equal((await run(c, "cat file; ./program; ls /tmp/file")).stdout, "kept\nran\n");
+		assert.equal(Buffer.compare(await c.read(`${HOME}/big`), big), 0);
+	}
+	assert.equal((await run(c, "sleep 4; echo done")).stdout, "done\n", "a command keeps it awake");
+	for (let n = 0; n < 10; n++) { // calls while it falls asleep
+		await wait(900 + n * 25);
+		await c.append(`${HOME}/n`, Buffer.from("n"));
+	}
+	assert.equal(await text(c, "n"), "n".repeat(10));
+	await w.destroy("s");
+	await until("deleted", async () => (await w.state("s")) === "new");
+	assert.deepEqual(await c.list(HOME), []);
+});
+
+for (const how of ["kill", "killEngine"] as const) {
+	part(how, 5000, async (w) => {
+		const c = w.computer("k");
+		await run(c, ["node", "-e", "const fs = require('fs'); for (let i = 0; i < 300; i++) fs.writeFileSync('f' + i, 'x')"]);
+		w[how]();
+		const killed = Date.now();
+		assert.equal((await c.list(HOME)).length, 300, "a read waits until Rivet is back");
+		console.log(`# ${how}: back after ${Date.now() - killed} ms`);
+
+		const interrupted = run(c, "echo once >> count; sleep 20");
+		await until("running", () => text(c, "count").then((count) => count === "once\n", () => false));
+		w[how]();
+		await assert.rejects(interrupted);
+		await until("back again", () => c.list(HOME).then(() => true, () => false), 60_000);
+		await wait(1000);
+		assert.notEqual(await text(c, "count").catch(() => ""), "once\nonce\n", "a command never runs twice");
+	});
+}
+
+part("saving", 5000, async (w) => { // programs must be able to write while their files are being saved
+	const c = w.computer("saving");
+	await run(c, ["node", "-e", "const fs = require('fs'); for (let i = 0; i < 2000; i++) fs.writeFileSync('f' + i, 'x')"]);
+	const writer = run(c, ["node", "-e", `
+		const fs = require("fs"); let failed = 0, n = 0;
+		for (const end = Date.now() + 12000; Date.now() < end; n++) try { fs.writeFileSync("w" + n % 50, "y".repeat(n % 9000)); } catch { failed++; }
+		console.log(failed + " of " + (n > 100 ? "many" : n))`]);
+	let busy = true;
+	writer.finally(() => { busy = false; }).catch(() => {});
+	while (busy) await run(c, "echo x > short");
+	assert.equal((await writer).stdout, "0 of many\n");
+});
+
+part("apart", 5000, async (w) => {
+	const a = w.computer("a"), b = w.computer("b");
+	await Promise.all([a.write(`${HOME}/same`, Buffer.from("A")), b.write(`${HOME}/same`, Buffer.from("B"))]);
+	assert.equal((await text(a, "same")) + (await text(b, "same")), "AB");
+	await w.destroy("b");
+	assert.equal(await text(a, "same"), "A");
+});
+
+part("safety", 5000, async (w) => { // a command must not reach the machine that hosts the computer
+	process.env.SECRET_FOR_TEST = "SECRET";
+	writeFileSync(`${w.folder}/secret`, "SECRET");
+	const server = createServer((_request, response) => void response.end("SECRET")).listen(0, "0.0.0.0");
+	try {
+		const c = w.computer("safety");
+		assert.match((await run(c, "curl -s -m 10 https://example.com")).stdout, /Example Domain/, "the internet works");
+		const { port } = server.address() as { port: number };
+		const network = Object.values(networkInterfaces()).flat().find((at) => at?.family === "IPv4" && !at.internal)?.address ?? "127.0.0.1";
+		const addresses = ["127.0.0.1", network, "localhost", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]"].map((host) => `http://${host}:${port}`);
+		for (const address of addresses.slice(0, 2)) assert.equal(await (await fetch(address)).text(), "SECRET", "this machine itself gets there");
+		addresses.push(`http://127.0.0.1:${readFileSync(`${w.folder}/port`, "utf8")}/health`);
+		const { stdout } = await run(c, `for at in ${addresses.map((at) => `'${at}'`).join(" ")}; do curl -s -m 3 $at; done; cat ${w.folder}/secret; ls /Users /private; env; echo end`);
+		assert.match(stdout, /end\n$/);
+		assert.doesNotMatch(stdout, /SECRET|RIVET|"status"|Shared/);
+	} finally {
+		server.close();
+	}
+});

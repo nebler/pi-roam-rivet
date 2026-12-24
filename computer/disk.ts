@@ -1,0 +1,113 @@
+// Keeps the home folder in the actor's own SQLite database.
+//
+// agentOS works on files of the host. So at wake we write them out to a temporary folder, and after every change we save
+// what is new. agentOS keeps two things in that folder:
+//   blocks/        the content of bigger files. A block is named by its hash, so it never changes.
+//   index.sqlite   everything else: names, dates, and the content of small files.
+//
+// The index is cut into pieces, also named by their hash. A save first adds the new blocks and pieces, which nothing uses
+// yet, and then changes one row: the list of pieces. Whenever we are killed, the last complete save is what counts.
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout } from "node:timers/promises";
+import type { RawAccess } from "rivetkit/db";
+
+const PIECE = 32 * 1024;
+const BATCH = 4 * 1024 * 1024; // bytes per transaction
+
+export const TABLES = [
+	"CREATE TABLE IF NOT EXISTS pieces (key TEXT PRIMARY KEY, data BLOB)",
+	"CREATE TABLE IF NOT EXISTS disk (id INTEGER PRIMARY KEY CHECK (id = 1), pieces TEXT)",
+];
+
+/** Writes the saved files out to `folder`. `flush` makes agentOS finish the writes it still holds back. */
+export async function openDisk(db: RawAccess, folder: string, flush: () => Promise<void>) {
+	const indexFile = join(folder, "index.sqlite");
+	const blockFile = (key: string) => join(folder, "blocks", key.slice(0, 2), key.slice(2)); // where agentOS looks
+	mkdirSync(join(folder, "blocks"), { recursive: true });
+
+	const saved = new Set((await db.execute<{ key: string }>("SELECT key FROM pieces")).map((row) => row.key));
+	const [row] = await db.execute<{ pieces: string }>("SELECT pieces FROM disk");
+	let index: DatabaseSync | undefined; // our own view of agentOS's index
+
+	if (row) {
+		const parts: Buffer[] = [];
+		for (const key of JSON.parse(row.pieces)) parts.push(await load(key));
+		writeFileSync(indexFile, Buffer.concat(parts));
+		index = new DatabaseSync(indexFile);
+		for (const key of blocksIn(index)) {
+			mkdirSync(dirname(blockFile(key)), { recursive: true });
+			writeFileSync(blockFile(key), await load(key));
+		}
+	}
+
+	async function load(key: string): Promise<Buffer> {
+		// As hex, because Rivet gives a BLOB back as a list of numbers, which is much slower.
+		const [found] = await db.execute<{ hex: string }>("SELECT hex(data) AS hex FROM pieces WHERE key = ?", key);
+		if (!found) throw new Error("The computer's disk is damaged: a piece of it is missing");
+		return Buffer.from(found.hex, "hex");
+	}
+
+	/** Everything changed before this call is kept once it returns. */
+	async function save(): Promise<void> {
+		index ??= new DatabaseSync(indexFile);
+		await flush();
+		index.exec("BEGIN"); // both reads see the same moment, while programs go on writing
+		const blocks = blocksIn(index);
+		const bytes = index.serialize();
+		index.exec("COMMIT");
+
+		const wanted = new Map<string, () => Uint8Array>();
+		const pieces: string[] = [];
+		for (let at = 0; at < bytes.length; at += PIECE) {
+			const piece = bytes.subarray(at, at + PIECE);
+			const key = `index-${createHash("sha256").update(piece).digest("hex")}`;
+			pieces.push(key);
+			wanted.set(key, () => piece);
+		}
+		for (const key of blocks) wanted.set(key, () => readFileSync(blockFile(key)));
+
+		const missing = [...wanted.keys()].filter((key) => !saved.has(key));
+		while (missing.length > 0) {
+			await db.transaction(async (tx) => {
+				for (let size = 0; size < BATCH && missing.length > 0; ) {
+					const key = missing.pop()!;
+					const data = wanted.get(key)!();
+					await tx.execute("INSERT OR IGNORE INTO pieces VALUES (?, ?)", key, data);
+					saved.add(key);
+					size += data.length;
+				}
+			});
+		}
+
+		const unused = [...saved].filter((key) => !wanted.has(key));
+		await db.transaction(async (tx) => {
+			await tx.execute("INSERT OR REPLACE INTO disk VALUES (1, ?)", JSON.stringify(pieces));
+			for (const key of unused) await tx.execute("DELETE FROM pieces WHERE key = ?", key);
+		});
+		for (const key of unused) saved.delete(key);
+	}
+
+	return {
+		isNew: !row,
+		/** A program may change a file between our look at the index and at its blocks. Then we look again, a little later. */
+		async save(): Promise<void> {
+			for (let tries = 1; ; tries++) {
+				try {
+					return await save();
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT" || tries === 10) throw error;
+					await setTimeout(tries * 50);
+				}
+			}
+		},
+		close: () => index?.close(),
+	};
+}
+
+/** Not from agentOS's `agentos_fs_block_refs`, which also lists deleted blocks. */
+function blocksIn(index: DatabaseSync): string[] {
+	return index.prepare("SELECT DISTINCT block_key AS key FROM agentos_fs_chunks").all().map((row) => row.key as string);
+}

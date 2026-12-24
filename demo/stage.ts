@@ -1,0 +1,56 @@
+// A new Pi Roam with this plugin installed, in a temporary folder: the real program, set up as the README says.
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const HERE = join(import.meta.dirname, "..");
+const PLUGIN = ["plugin.json", "package.json", "computer", "contract.ts", "env.ts", "host-process.ts", "messages.ts", "plugin.ts", "relay.ts", "server.ts", "web.tsx", "worker.ts"];
+
+/** Roam refuses a plugin whose folder also holds the running Roam, so the plugin gets a folder of its own. */
+export function copyPlugin(to: string): void {
+	mkdirSync(to, { recursive: true });
+	execFileSync("cp", [process.platform === "darwin" ? "-Rc" : "-R", join(HERE, "node_modules"), to]);
+	for (const name of PLUGIN) cpSync(join(HERE, name), join(to, name), { recursive: true });
+}
+
+type Options = {
+	/** An OpenAI-compatible endpoint. Without it, sign in to a model on the page. */
+	model?: { name: string; baseUrl: string; apiKey: string };
+	/** Where to keep it. What is there already is used again. */
+	folder?: string;
+	sleepMs?: number;
+};
+
+export function stage({ model, folder: kept, sleepMs = 5000 }: Options) {
+	const isNew = kept === undefined || !existsSync(kept);
+	if (kept !== undefined) mkdirSync(kept, { recursive: true, mode: 0o700 });
+	const folder = realpathSync(kept ?? mkdtempSync("/tmp/rivet-demo-")); // short, because a socket's path below it must be
+	const at = (name: string) => join(folder, name);
+	if (isNew) copyPlugin(at("plugin"));
+
+	const env = { ...process.env, HOME: at("home"), COMPUTER_SLEEP_MS: String(sleepMs) };
+	mkdirSync(at("home/.cache"), { recursive: true });
+	if (isNew) cpSync(join(process.env.HOME!, ".cache/agentos"), at("home/.cache/agentos"), { recursive: true }); // spares the download
+	function roam(...args: string[]): string {
+		const { stdout, stderr, status } = spawnSync(process.execPath, [join(HERE, "node_modules/@earendil-works/pi-roam/dist/pi-roam.js"), ...args, "--dir", at("pi")], { env, encoding: "utf8" });
+		if (status !== 0) throw new Error(`pi-roam ${args[0]}: ${stdout}${stderr}`);
+		return stdout + stderr;
+	}
+	const { config } = JSON.parse(roam("paths", "--json"));
+	mkdirSync(config, { recursive: true });
+	if (model) writeFileSync(join(config, "models.json"), JSON.stringify({
+		providers: { demo: { name: model.name, api: "openai-completions", baseUrl: model.baseUrl, apiKey: model.apiKey, models: [{ id: model.name, name: model.name }] } },
+	}));
+	const link = /http:\S+/.exec(roam("start", "--port", "0"))![0];
+	if (isNew) roam("plugin", "install", at("plugin"), "--yes");
+
+	const programs = () => execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n").filter((line) => line.includes(folder));
+	return {
+		link, folder, roam, programs,
+		end() {
+			try { roam("stop"); } catch {}
+			for (const line of programs()) try { process.kill(Number.parseInt(line, 10), "SIGKILL"); } catch {}
+			rmSync(folder, { recursive: true, force: true });
+		},
+	};
+}

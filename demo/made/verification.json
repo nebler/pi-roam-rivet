@@ -1,0 +1,35 @@
+{
+  "ok": true,
+  "code": "verified",
+  "message": "verified 1 wasm32 function(s) under profile zerolang-wasm32-browser-v1",
+  "profile": "zerolang-wasm32-browser-v1",
+  "target": "wasm32-browser",
+  "leaf": {
+    "bytes": 165,
+    "sha256": "sha256:8e455b5ce72a842f55e486b7edc99c240ffbc28a67c09bcdb511782a2d8f0cc2",
+    "funcIndex": 0
+  },
+  "facts": {
+    "bytes": 108,
+    "instructions": 65,
+    "locals": 3,
+    "loops": 0,
+    "boundedLoops": 0,
+    "calls": 0,
+    "indirectCalls": 0,
+    "memoryOps": 0,
+    "maxStackDepth": 6,
+    "usesSimd": false,
+    "writesMemory": false,
+    "memoryBytes": 0
+  },
+  "oracle": {
+    "used": true,
+    "name": "builtin-wasm32",
+    "checked": 65
+  },
+  "offset": null,
+  "bytesHex": null,
+  "violatedInvariant": null,
+  "disagreements": []
+}
