@@ -58,7 +58,7 @@ async function actors(): Promise<any[]> {
 }
 
 test("a chat with Work on the computer uses it; others are refused", { timeout: 90_000 }, async () => {
-	await as(chat, chat, async (computer) => {
+	await as(chat, chat, async (computer, ctx) => {
 		assert.deepEqual(await run(computer, "echo hi > file; cat file; exit 3"), { code: 3, stdout: "hi\n", stderr: "" });
 		const big = Buffer.alloc(3_000_000, "big");
 		await computer.write(`${HOME}/big`, big);
@@ -69,6 +69,8 @@ test("a chat with Work on the computer uses it; others are refused", { timeout: 
 		assert.equal(entries.length, 3000);
 		assert.ok(Buffer.byteLength(JSON.stringify(entries)) > 1024 ** 2, "an answer bigger than one message");
 		await assert.rejects(computer.read(`${HOME}/none`), (error: any) => error.code === "not_found");
+		await (await ctx.get(Relay, { workspace: chat, machine })).call({ op: "../action/delete", body: Buffer.from('{"args":[]}') }, ctx);
+		assert.equal((await computer.stat(`${HOME}/file`, true)).size, 3, "a chat can't delete the computer");
 		const stop = new AbortController();
 		const stopped = run(computer, "sleep 3; echo no > stopped", stop.signal);
 		setTimeout(() => stop.abort(), 800);

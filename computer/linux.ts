@@ -10,15 +10,17 @@ import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter
 import type { RawAccess } from "rivetkit/db";
 import { ComputerError, type Entry, type ErrorCode, HOME } from "./client.ts";
 import { type Machine, oneByOne } from "./machine.ts";
-import { OUT } from "./wire.ts";
+import { OUT, READS } from "./wire.ts";
 
 export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, once there is a container
+const FILE_CALL_MS = 50_000; // reading a named pipe, for example, never ends; Rivet itself gives up on a call after 60 seconds
 
-export async function startLinux(c: SandboxActorContext & { db: RawAccess }, image: string): Promise<Machine> {
-	const provider = dockerProvider({ image, cwd: HOME });
+export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
+	const provider = dockerProvider({ image: process.env.COMPUTER_IMAGE!, cwd: HOME }); // the image is only for a new container
 	let [row] = await c.db.execute<{ id: string }>("SELECT id FROM container");
 	if (row) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
 	else {
+		await deleteContainers(c.actorId); // one from a start that crashed
 		row = { id: await provider.create(c) };
 		await c.db.execute("INSERT INTO container VALUES (?)", row.id);
 	}
@@ -35,7 +37,8 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 	/** Runs a small script in the container and gives its output. */
 	const sh = async (script: string, ...args: string[]): Promise<string> => {
 		const command = quote(["bash", "-c", `set -eo pipefail; ${script}`, "bash", ...args]);
-		const { exitCode, stdout, stderr } = await sandbox.exec(command, { cwd: "/" });
+		const { exitCode, stdout, stderr } = await sandbox.exec(command, { cwd: "/", timeoutMs: FILE_CALL_MS });
+		if (exitCode === null) throw new ComputerError("unknown", `Not done after ${FILE_CALL_MS / 1000} seconds`);
 		if (exitCode !== 0) throw new ComputerError(codeOf(stderr), stderr.trim());
 		return stdout;
 	};
@@ -66,7 +69,8 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 	return {
 		async call(op, args, data) {
 			if (!Object.hasOwn(files, op)) throw new Error(`No such call: ${op}`);
-			return inTurn(() => files[op]!(args, data));
+			const work = () => files[op]!(args, data);
+			return READS.includes(op) ? work() : inTurn(work);
 		},
 		/** The provider gives a program's output and errors as one stream. */
 		async run({ command, cwd, env }, signal, tell) {
@@ -76,14 +80,20 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }, ima
 		},
 		save: async () => {}, // Docker keeps the files
 		isStopping: () => stopping,
-		async stop(forGood) {
+		async stop() {
 			stopping = true;
-			await inTurn(() => (forGood ? provider.destroy!(c, id) : provider.suspend!(c, id))); // after the file calls it took
+			await inTurn(async () => provider.suspend!(c, id)); // after the changes it took
 		},
 	};
 }
 
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
+
+/** Finds them by a label of Rivet's provider, because after a crash we may not know the container's id. */
+export async function deleteContainers(actorId: string): Promise<void> {
+	const found = await docker("ps", "--all", "--quiet", "--filter", `label=dev.rivet.sandbox-adapter.actor-id=${actorId}`);
+	if (found) await docker("rm", "--force", "--volumes", ...found.split("\n"));
+}
 
 /** Closes this machine and private networks to the container, and limits its memory. Docker alone would let it in.
  * The rules end when the container stops, so this happens at every wake. The README says what they don't cover. */

@@ -1,6 +1,6 @@
 // What a computer can do, and how to ask it. `Send` carries one call to the computer's actor: Roam's server hands it to
 // Rivet (host-process.ts), and a chat's worker hands it to Roam's server (relay.ts).
-import { ERR, EXIT, frames, OUT, pack } from "./wire.ts";
+import { ERR, EXIT, FAILED, frames, OUT, pack } from "./wire.ts";
 
 export const HOME = "/home/agentos"; // the only folder that is kept while a computer sleeps
 export const PART = 256 * 1024; // bigger files travel in parts of this size; Roam drops a connection over 1 MB in one message
@@ -85,6 +85,7 @@ export function openComputer(send: Send) {
 				if (kind === OUT) await onOutput("stdout", data);
 				if (kind === ERR) await onOutput("stderr", data);
 				if (kind === EXIT) return Number(Buffer.from(data).toString());
+				if (kind === FAILED) throw new ComputerError("unknown", Buffer.from(data).toString());
 			}
 			throw new ComputerError("unknown", "The computer was stopped or lost while the command ran");
 		},

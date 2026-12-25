@@ -21,7 +21,7 @@ export type Machine = {
 	run(program: Program, signal: AbortSignal, tell: (kind: number, data: Uint8Array) => void): Promise<number>;
 	save(): Promise<void>;
 	isStopping(): boolean;
-	stop(forGood?: boolean): Promise<void>;
+	stop(): Promise<void>;
 };
 
 /** What files.ts works on. */

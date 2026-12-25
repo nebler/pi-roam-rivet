@@ -7,9 +7,10 @@ import { createServer } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { type Computer, HOME, PART } from "../computer/client.ts";
 import { startAgentOs } from "../computer/machine.ts";
+import { HostProcess } from "../host-process.ts";
 import { run, until, wait, world } from "./kit.ts";
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -78,6 +79,35 @@ part("commands", 5000, async (w) => {
 	await assert.rejects(text(c, "never"), code("not_found"));
 
 	assert.match((await run(c, "git init -q r && cd r && git config user.name a && git config user.email a@b.c && echo 1 > f && git add f && git commit -qm one; git log --oneline; rg -c 1 f; curl --version")).stdout, /one\n1\ncurl/);
+});
+
+part("sent twice", 5000, async (w) => { // Rivet's client may send a call again when it got no answer
+	const c = w.computer("twice");
+	const sameId = mock.method(crypto, "randomUUID", () => "00000000-0000-4000-8000-000000000000");
+	await run(c, "echo once >> count");
+	await assert.rejects(run(c, "echo once >> count"));
+	sameId.mock.restore();
+	assert.equal(await text(c, "count"), "once\n");
+});
+
+part("not saved", 5000, async (w) => {
+	const c = w.computer("n");
+	const running = run(c, "head -c 100000 /dev/zero > big; mkdir now; sleep 3"); // a new folder makes agentOS write its blocks
+	await until("written", () => c.stat(`${HOME}/now`, false).then(() => true, () => false));
+	rmSync(`${w.folder}/awake/${w.awake()[0]}/blocks`, { recursive: true });
+	await assert.rejects(running, /ENOENT/, "the chat hears why");
+});
+
+test("a page that looks doesn't start a broken Rivet again and again", async () => {
+	const folder = mkdtempSync(`${tmpdir()}/rivet-broken-`), starts = () => readFileSync(`${folder}/starts`, "utf8").length;
+	writeFileSync(`${folder}/host.mjs`, `import fs from "node:fs"; fs.appendFileSync("${folder}/starts", "x"); process.send({ problem: "broken" }); process.exit(1);`);
+	const host = new HostProcess(`${folder}/host.mjs`, folder);
+	await until("given up", async () => (await host.state("a")) === "unknown");
+	for (let n = 0; n < 5; n++) await host.state("a").then(() => wait(200));
+	assert.equal(starts(), 1);
+	assert.match(await (await host.sendTo("a")("list", new Uint8Array())).text(), /broken/);
+	assert.equal(starts(), 2, "a call tries again");
+	rmSync(folder, { recursive: true });
 });
 
 part("sleep", 1000, async (w) => {

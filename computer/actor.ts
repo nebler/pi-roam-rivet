@@ -1,12 +1,12 @@
 // One computer is one Rivet actor. It starts agentOS or a Linux container when it wakes, and stops it when it sleeps.
 import { actor } from "rivetkit";
-import { db } from "rivetkit/db";
+import { db, type RawAccess } from "rivetkit/db";
 import { TABLES } from "./disk.ts";
 import { ComputerError, type Entry } from "./client.ts";
 import { asComputerError } from "./files.ts";
-import { CONTAINER_TABLE, startLinux } from "./linux.ts";
+import { CONTAINER_TABLE, deleteContainers, startLinux } from "./linux.ts";
 import { type Machine, type Program, startAgentOs } from "./machine.ts";
-import { ALIVE, EXIT, FALLING_ASLEEP, frame, unpack } from "./wire.ts";
+import { ALIVE, EXIT, FAILED, FALLING_ASLEEP, frame, unpack } from "./wire.ts";
 
 const UNREAD_MAX = 64 * 1024 * 1024; // bytes of output that nobody has read
 
@@ -16,7 +16,6 @@ export const computer = actor({
 		sleepGracePeriod: 60_000, // saving the files at sleep may take a while
 		createVarsTimeout: 120_000,
 	},
-	createState: () => ({ image: process.env.COMPUTER_IMAGE ?? "" }), // a computer stays the kind it was made as
 	db: db({
 		onMigrate: async (tables) => {
 			await tables.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, at INTEGER)");
@@ -24,10 +23,17 @@ export const computer = actor({
 		},
 	}),
 	createVars: async (c): Promise<{ machine: Machine }> => ({
-		machine: await (c.state.image ? startLinux(c, c.state.image) : startAgentOs(c.db)),
+		machine: await start(c).catch((error) => broken(c, error)),
 	}),
 	onSleep: (c) => c.vars.machine.stop(),
-	onDestroy: (c) => c.vars.machine.stop(true),
+	onDestroy: (c) => c.vars.machine.stop(),
+	actions: {
+		/** Not in `onDestroy`: Rivet deletes the actor even if that fails, and then Roam would not try again. */
+		async delete(c) {
+			if (await isLinux(c.db)) await deleteContainers(c.actorId);
+			c.destroy();
+		},
+	},
 
 	async onRequest(c, request) {
 		const { machine } = c.vars;
@@ -46,8 +52,27 @@ export const computer = actor({
 	},
 });
 
-/** Nothing was done yet, so the call can be made again, which wakes the computer. */
+/** Rivet sometimes still hands us a call then. Nothing was done yet, so it can be made again, which wakes the computer. */
 const fallingAsleep = () => Response.json({ code: FALLING_ASLEEP }, { status: 400 });
+
+const start = async (c: any): Promise<Machine> => ((await isLinux(c.db)) ? startLinux(c) : startAgentOs(c.db));
+
+/** A computer stays the kind it is. Only one that has nothing yet becomes the kind that is set now. */
+async function isLinux(db: RawAccess): Promise<boolean> {
+	const [container] = await db.execute("SELECT id FROM container");
+	const [disk] = await db.execute("SELECT id FROM disk");
+	return container !== undefined || (!disk && !!process.env.COMPUTER_IMAGE);
+}
+
+/** Takes the place of a machine that didn't start. A call gets the reason, and the next one starts the computer again. */
+function broken(c: any, error: unknown): Machine {
+	console.error("computer: not started:", error);
+	const fail = async () => {
+		c.sleep();
+		throw error;
+	};
+	return { call: fail, run: fail, save: async () => {}, isStopping: () => false, stop: async () => {} };
+}
 
 /** Runs a command. The answer is its output while it runs, and at the end its exit code. */
 async function run(c: any, { id, ...program }: Program & { id: string }): Promise<Response> {
@@ -66,6 +91,13 @@ async function run(c: any, { id, ...program }: Program & { id: string }): Promis
 		open = false;
 		stopped.abort();
 	};
+	/** Sends the last frame. */
+	const end = (kind: number, text: string) => {
+		if (!open) return;
+		open = false;
+		reader.enqueue(frame(kind, Buffer.from(text)));
+		reader.close();
+	};
 	const output = new ReadableStream<Uint8Array>(
 		{ start: (controller) => { reader = controller; }, cancel: stop },
 		{ highWaterMark: UNREAD_MAX, size: (chunk) => chunk.length },
@@ -75,7 +107,7 @@ async function run(c: any, { id, ...program }: Program & { id: string }): Promis
 		reader.enqueue(frame(kind, data));
 		if (reader.desiredSize! > 0) return;
 		// We can't make a program wait until its output is read, so we stop it before memory runs out.
-		reader.error(new Error("The output was not read fast enough"));
+		end(FAILED, "The output was not read fast enough");
 		stop();
 	};
 
@@ -86,10 +118,8 @@ async function run(c: any, { id, ...program }: Program & { id: string }): Promis
 	const finish = async () => {
 		const code = await machine.run(program, stopped.signal, tell).finally(() => clearInterval(timer));
 		await machine.save(); // the exit code is told only once the files are kept
-		tell(EXIT, Buffer.from(String(code)));
-		if (open) reader.close();
-		open = false;
+		end(EXIT, String(code));
 	};
-	c.keepAwake(finish().catch((error) => { if (open) reader.error(error); }));
+	c.keepAwake(finish().catch((error) => end(FAILED, asComputerError(error).message)));
 	return new Response(output);
 }

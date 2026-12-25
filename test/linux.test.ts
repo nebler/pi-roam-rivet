@@ -2,6 +2,7 @@
 //   COMPUTER_IMAGE=rivet-computer-linux node --test test/linux.test.ts
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { test } from "node:test";
@@ -13,13 +14,13 @@ const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "
 
 type World = Awaited<ReturnType<typeof world>>;
 /** Gives the check a computer and its container. */
-function part(name: string, sleepMs: number, check: (c: Computer, w: World, container: string) => Promise<void>) {
+function part(name: string, sleepMs: number, check: (c: Computer, w: World, container: string, containers: () => string[]) => Promise<void>) {
 	test(name, { timeout: 150_000, skip: !process.env.COMPUTER_IMAGE && "COMPUTER_IMAGE isn't set" }, async () => {
 		const w = await world(sleepMs), containers = newContainers();
 		const c = w.computer("linux");
 		try {
 			await c.list(HOME);
-			await check(c, w, containers.list()[0]!);
+			await check(c, w, containers.list()[0]!, containers.list);
 		} finally {
 			await w.end();
 			containers.remove();
@@ -58,6 +59,12 @@ part("files", 10_000, async (c) => {
 	await assert.rejects(c.write("/etc/no", Buffer.from("no")), code("permission_denied"));
 	await c.remove(`${HOME}/a`, { recursive: true });
 	await c.remove(`${HOME}/a`, { force: true });
+	await run(c, "mkfifo pipe");
+	const waiting = text(c, "pipe");
+	await wait(1000);
+	assert.equal(await text(c, "log").then((log) => log.length), 2 * PART, "a named pipe doesn't hold up the others");
+	await run(c, "echo end > pipe");
+	assert.equal(await waiting, "end\n");
 	await run(c, "mkdir many; touch many/{1..3000}");
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
 });
@@ -103,14 +110,52 @@ part("kill", 10_000, async (c, w, container) => {
 	await c.write(`${HOME}/file`, Buffer.from("kept"));
 	const interrupted = run(c, "echo once >> count; sleep 60; echo no > ended");
 	await until("running", () => text(c, "count").then((count) => count === "once\n", () => false));
+	const image = process.env.COMPUTER_IMAGE;
+	delete process.env.COMPUTER_IMAGE; // Rivet starts without it, and the computer is still a Linux one
 	w.kill();
 	const killed = Date.now();
 	await assert.rejects(interrupted);
 	assert.equal(await text(c, "file"), "kept", "a read waits until Rivet is back");
+	process.env.COMPUTER_IMAGE = image;
 	console.log(`# kill: back after ${Date.now() - killed} ms`);
 	assert.equal(await text(c, "count"), "once\n", "a command never runs twice");
 	assert.doesNotMatch((await run(c, "ps -eo args")).stdout, /sleep 60/, "what ran before the crash has ended");
 	assert.equal(status(container), "running", "the same container");
+});
+
+/** Changes what the `docker` of kit.ts does, until the result is called. */
+function changeDocker(change: (script: string) => string) {
+	const program = `${process.env.PATH!.split(":")[0]}/docker`, usual = readFileSync(program, "utf8");
+	writeFileSync(program, change(usual));
+	return () => writeFileSync(program, usual);
+}
+
+part("removal", 2000, async (c, w, container, containers) => {
+	const back = changeDocker((script) => script.replace('exec docker "$@"', '[ "$1" != rm ] && exec docker "$@"'));
+	await assert.rejects(w.destroy("linux"), "Roam must hear that it failed");
+	back();
+	assert.deepEqual(containers(), [container]);
+
+	docker("rm", "--force", container);
+	await w.asleep("linux");
+	const start = Date.now();
+	for (let n = 0; n < 2; n++) await assert.rejects(c.write(`${HOME}/file`, Buffer.from("x")), /container was deleted/);
+	assert.ok(Date.now() - start < 15_000);
+	await w.destroy("linux");
+	await until("deleted", async () => (await w.state("linux")) === "new");
+});
+
+part("killed while it is made", 10_000, async (_c, w, first, containers) => {
+	const back = changeDocker((script) => script.replace("exec docker run", "docker run").replace("; fi", "; sleep 5; exit; fi"));
+	const c = w.computer("second");
+	c.list(HOME).catch(() => {});
+	await until("made", () => containers().length === 2);
+	const [lost] = containers().filter((id) => id !== first);
+	w.kill();
+	back();
+	await c.list(HOME);
+	assert.equal(containers().length, 2);
+	assert.ok(!containers().includes(lost!));
 });
 
 part("safety", 10_000, async (c, w, container) => { // a command must not reach the machine that hosts the computer

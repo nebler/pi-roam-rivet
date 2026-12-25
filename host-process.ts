@@ -2,13 +2,12 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import { createClient } from "rivetkit/client";
-import { openComputer, type Send } from "./computer/client.ts";
-import { FALLING_ASLEEP } from "./computer/wire.ts";
+import type { Send } from "./computer/client.ts";
+import { FALLING_ASLEEP, READS } from "./computer/wire.ts";
 
 export type State = "awake" | "asleep" | "starting" | "new" | "unknown";
 
-const READS = ["stat", "list", "realpath", "read"]; // calls that can be made twice without harm
-const PATIENCE_MS = 60_000; // how long they are made again; a killed Rivet needs up to 30 seconds
+const PATIENCE_MS = 60_000; // how long reads are made again; a killed Rivet needs up to 30 seconds
 
 type Rivet = { endpoint: string; token: string; client: ReturnType<typeof createClient<any>> };
 
@@ -26,6 +25,7 @@ export class HostProcess {
 	#storage: string;
 	child: ChildProcess | undefined;
 	#rivet: Promise<Rivet> | undefined;
+	#broken = false; // the last start failed
 
 	constructor(program: string, storage: string) {
 		this.#program = program;
@@ -34,11 +34,13 @@ export class HostProcess {
 
 	#connect(): Promise<Rivet> {
 		this.#rivet ??= new Promise<Rivet>((resolve, reject) => {
+			this.#broken = true; // until it answers
 			const child = fork(this.#program, { env: { ...process.env, STORAGE: this.#storage }, stdio: ["ignore", 2, 2, "ipc"] });
 			this.child = child;
 			child.once("message", ({ problem, endpoint, token }: any) => {
-				if (problem) reject(new Problem(problem));
-				else resolve({ endpoint, token, client: createClient({ endpoint, token }) });
+				if (problem) return reject(new Problem(problem));
+				this.#broken = false;
+				resolve({ endpoint, token, client: createClient({ endpoint, token }) });
 			});
 			child.once("error", reject);
 			child.once("exit", () => {
@@ -56,12 +58,13 @@ export class HostProcess {
 	/** Carries calls to the computer named `key`. Rivet makes it at the first call and wakes it when it sleeps. */
 	sendTo(key: string): Send {
 		return async (op, body, signal) => {
+			const path = `/${encodeURIComponent(op)}`; // a chat must not get to `../action/delete`
 			const start = Date.now();
 			const giveUp = start + (READS.includes(op) ? PATIENCE_MS : 0);
 			for (;;) {
 				try {
 					const { client } = await this.#connect();
-					const answer = await client.computer!.getOrCreate([key]).fetch(`/${op}`, { method: "POST", body: Buffer.from(body), signal: signal ?? null });
+					const answer = await client.computer!.getOrCreate([key]).fetch(path, { method: "POST", body: Buffer.from(body), signal: signal ?? null });
 					if (answer.ok || Date.now() > start + PATIENCE_MS || !(await cameTooLate(answer))) return answer;
 					await setTimeout(200);
 				} catch (error) {
@@ -78,9 +81,9 @@ export class HostProcess {
 		};
 	}
 
-	/** Asks Rivet, which wakes nobody. */
+	/** Asks Rivet, which wakes nobody. If Rivet can't start, only the next call tries again: a page asks every second. */
 	async state(key: string): Promise<State> {
-		if (this.#rivet === undefined) void this.#connect().catch(() => {});
+		if (this.#rivet === undefined && !this.#broken) void this.#connect().catch(() => {});
 		const rivet = await Promise.race([this.#rivet?.catch(() => undefined), setTimeout(100, "wait" as const)]);
 		if (rivet === "wait") return "starting";
 		if (rivet === undefined) return "unknown";
@@ -95,21 +98,15 @@ export class HostProcess {
 	async destroy(key: string): Promise<void> {
 		const rivet = await this.#connect();
 		const actor = await this.#find(rivet, key);
-		if (!actor) return;
-		// Rivet doesn't tell a sleeping actor that it is deleted, and a Linux computer must delete its container. So wake it.
-		await openComputer(this.sendTo(key)).stat("/", false); // let Roam retry if waking failed
-		await this.#engine(rivet, "DELETE", `/actors/${actor.actor_id}?namespace=default`);
+		if (actor) await rivet.client.computer!.getForId(actor.actor_id).action({ name: "delete", args: [] });
 	}
 
-	async #find(rivet: Rivet, key: string): Promise<any> {
-		const { actors } = await this.#engine(rivet, "GET", `/actors?namespace=default&name=computer&key=${encodeURIComponent(key)}`);
-		return actors.find((actor: any) => actor.destroy_ts == null);
-	}
-
-	async #engine({ endpoint, token }: Rivet, method: string, path: string): Promise<any> {
-		const response = await fetch(endpoint + path, { method, headers: { authorization: `Bearer ${token}` } });
+	async #find({ endpoint, token }: Rivet, key: string): Promise<any> {
+		const url = `${endpoint}/actors?namespace=default&name=computer&key=${encodeURIComponent(key)}`;
+		const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
 		if (!response.ok) throw new Error(`Rivet answered ${response.status}`);
-		return response.json();
+		const { actors } = (await response.json()) as any;
+		return actors.find((actor: any) => actor.destroy_ts == null);
 	}
 }
 

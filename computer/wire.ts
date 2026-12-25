@@ -5,9 +5,12 @@ export const ALIVE = 0; // nothing new; keeps a quiet line open
 export const OUT = 1;
 export const ERR = 2;
 export const EXIT = 3; // the last frame: the exit code as text
+export const FAILED = 4; // or this one: why there is no exit code
 
 /** The code of an answer that means: nothing was done, ask again. */
 export const FALLING_ASLEEP = "falling_asleep";
+
+export const READS = ["stat", "list", "realpath", "read"]; // calls that change nothing
 
 export function pack(args: unknown, data: Uint8Array = new Uint8Array()): Uint8Array {
 	return Buffer.concat([Buffer.from(`${JSON.stringify(args)}\n`), data]);
