@@ -5,9 +5,9 @@ import { BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chor
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createEnvConformance } from "@earendil-works/pi-durable/testing";
 import { createReadTool, createEditTool, createWriteTool, createBashTool } from "@earendil-works/pi-durable/tools";
-import { HOME } from "../computer/client.ts";
-import { computerEnv } from "../env.ts";
-import { world } from "./kit.ts";
+import { HOME, PART } from "../computer/client.ts";
+import { computerEnv, OUTPUTS } from "../env.ts";
+import { wait, world } from "./kit.ts";
 
 const onLinux = Boolean(process.env.COMPUTER_IMAGE);
 const w = await world(60_000);
@@ -79,6 +79,39 @@ test("spill includes raw prefix and partial line, callbacks and cleanup", () => 
 	const running = env.exec("sleep 5", undefined, ctx);
 	await env.cleanup(ctx);
 	assert.equal(errorCode(await running), "aborted");
+}));
+
+test("long output is saved in few calls, in a place that is kept", () => withEnv(async env => {
+	for (let n = 10; n < 35; n++) await computer.write(`${OUTPUTS}/${n}.log`, Buffer.from("old"));
+	let appends = 0, seen = "";
+	const counted = { ...computer, append: (...args: Parameters<typeof computer.append>) => (appends++, computer.append(...args)) };
+	const result = getOrThrow(await computerEnv(counted, env).exec("for n in $(seq 200); do echo line $n; done; head -c 1500000 /dev/zero | tr '\\0' z", {
+		spill: { afterBytes: 50_000, afterLines: 10 }, onOutput: text => seen += text,
+	}, ctx));
+	assert.equal(getOrThrow(await env.readTextFile(result.spillPath!, ctx)), seen);
+	assert.ok(appends <= 3, `${appends} calls`);
+	const kept = (await computer.list(OUTPUTS)).map(({ path }) => path);
+	assert.ok(kept.includes(result.spillPath!) && kept.length === 21, "old ones go");
+}));
+
+test("the time limit counts from the start of the program", () => withEnv(async env => {
+	const slow = computerEnv({ ...computer, run: async ({ onStart }) => { await wait(400); onStart?.(); return 0; } }, env);
+	assert.equal(getOrThrow(await slow.exec("true", { timeout: 0.2 }, ctx)).exitCode, 0);
+	assert.equal(errorCode(await env.exec("sleep 9", { timeout: 0.2 }, ctx)), "timeout");
+}));
+
+test("a command that is lost after it started is no spawn error", () => withEnv(async env => {
+	const lost = computerEnv({ ...computer, run: async ({ onStart }) => { onStart?.(); throw Error("lost"); } }, env);
+	assert.equal(errorCode(await lost.exec("sleep 5", undefined, ctx)), "unknown");
+}));
+
+test("a big write keeps the file's rights, and a link to it", () => withEnv(async env => {
+	getOrThrow(await env.exec("mkdir there; echo a > there/program; chmod 751 there/program; ln -s there/program link", undefined, ctx));
+	getOrThrow(await env.writeFile("link", Buffer.alloc(PART + 1, "b"), ctx));
+	let seen = "";
+	getOrThrow(await env.exec("stat -c %a%s there/program; readlink link; ls there", { onOutput: text => seen += text }, ctx));
+	assert.equal(seen, `751${PART + 1}\nthere/program\nprogram\n`);
+	assert.equal(errorCode(await env.writeFile("there", Buffer.alloc(PART + 1), ctx)), "is_directory");
 }));
 
 test("abort retains the spill and stops the running command", () => withEnv(async env => {

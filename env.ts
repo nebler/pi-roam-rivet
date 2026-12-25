@@ -7,6 +7,8 @@ import { type Computer, ComputerError, HOME } from "./computer/client.ts";
 
 /** Where Roam puts files that people attach. */
 export const UPLOADS = `${HOME}/.pi/uploads`;
+/** Where long output is kept whole. Not in /tmp, which is empty after sleep. */
+export const OUTPUTS = `${HOME}/.pi/output`;
 
 export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: string }): ExecutionEnv {
 	const running = new Set<AbortController>();
@@ -129,7 +131,7 @@ export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: 
 			const stop = new AbortController();
 			running.add(stop);
 			try {
-				return await exec(computer, command, absolute(options?.cwd ?? "."), options ?? {}, temporary("pi-output-", ".log"), ctx, stop);
+				return await exec(computer, command, absolute(options?.cwd ?? "."), options ?? {}, ctx, stop);
 			} finally {
 				running.delete(stop);
 			}
@@ -141,7 +143,7 @@ export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: 
 	return env;
 }
 
-async function exec(computer: Computer, command: string | readonly string[], cwd: string, options: ShellExecOptions, fullOutput: string, ctx: Context, stop: AbortController): Promise<Result<ShellExecResult, ExecutionError>> {
+async function exec(computer: Computer, command: string | readonly string[], cwd: string, options: ShellExecOptions, ctx: Context, stop: AbortController): Promise<Result<ShellExecResult, ExecutionError>> {
 	const { env = {}, inheritEnv = true, timeout, onOutput, spill } = options;
 	const fail = (code: ExecutionError["code"], message: string, cause?: Error) => err<ShellExecResult, ExecutionError>(new ExecutionError(code, message, cause));
 	if (command.length === 0) return fail("spawn_error", "No command");
@@ -150,11 +152,14 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 	// agentOS itself still adds HOME, PATH and a few others.
 	if (!inheritEnv) command = ["env", "-i", ...Object.entries(env).map((pair) => pair.join("=")), ...(typeof command === "string" ? ["sh", "-c", command] : command)];
 
-	let timedOut = false;
-	const timer = timeout === undefined ? undefined : setTimeout(() => {
-		timedOut = true;
-		stop.abort();
-	}, timeout * 1000);
+	let started = false, timedOut = false, timer: NodeJS.Timeout | undefined;
+	function onStart() {
+		started = true;
+		if (timeout !== undefined) timer = setTimeout(() => {
+			timedOut = true;
+			stop.abort();
+		}, timeout * 1000);
+	}
 	const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, stop.signal]) : stop.signal;
 
 	const decoders = { stdout: new StreamDecoder(), stderr: new StreamDecoder() };
@@ -168,32 +173,44 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 		}
 	}
 	// Long output is also written to a file, which the agent can read later.
-	let held: Uint8Array[] = [], bytes = 0, lines = 0, spillPath: string | undefined;
+	// The computer saves its disk after every call, so it gets a lot at once.
+	let held: Uint8Array[] = [], heldBytes = 0, lines = 0, spillPath: string | undefined;
 	async function keep(data: Uint8Array) {
 		if (!spill) return;
-		if (spillPath) return computer.append(spillPath, data);
 		held.push(data);
-		bytes += data.length;
-		lines += Buffer.from(data).toString("latin1").split("\n").length - 1;
-		if (bytes <= spill.afterBytes && lines + (data.at(-1) === 10 ? 0 : 1) <= spill.afterLines) return;
-		spillPath = fullOutput;
-		await computer.write(spillPath, Buffer.concat(held));
+		heldBytes += data.length;
+		if (!spillPath) {
+			lines += Buffer.from(data).toString("latin1").split("\n").length - 1;
+			if (heldBytes <= spill.afterBytes && lines + (data.at(-1) === 10 ? 0 : 1) <= spill.afterLines) return;
+			spillPath = `${OUTPUTS}/${Date.now()}-${crypto.randomUUID()}.log`;
+			await removeOldOutputs(computer);
+		}
+		if (heldBytes >= 1024 * 1024) await writeHeld();
+	}
+	async function writeHeld() {
+		if (!spillPath || held.length === 0) return;
+		const data = Buffer.concat(held);
 		held = [];
+		heldBytes = 0;
+		await computer.append(spillPath, data);
 	}
 
-	let started = false, noProgram = false;
+	let noProgram = false;
 	try {
 		signal.throwIfAborted();
 		const exitCode = await computer.run({
 			command, cwd,
 			...(inheritEnv && options.env && { env }),
+			onStart,
 			async onOutput(stream, data) {
-				started = true;
 				if (typeof command !== "string") noProgram ||= NO_PROGRAM.test(Buffer.from(data).toString());
 				await keep(data);
 				show(stream, data);
 			},
-		}, signal);
+		}, signal).finally(() => {
+			clearTimeout(timer);
+			return writeHeld();
+		});
 		show("stdout");
 		show("stderr");
 		signal.throwIfAborted();
@@ -207,9 +224,13 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 		}
 		if (error instanceof ExecutionError) return err(error);
 		return fail(started ? "unknown" : "spawn_error", toError(error).message, toError(error));
-	} finally {
-		clearTimeout(timer);
 	}
+}
+
+/** Leaves the 20 newest. Their names begin with their time. */
+async function removeOldOutputs(computer: Computer): Promise<void> {
+	const outputs = await computer.list(OUTPUTS).catch(() => []); // no such folder yet
+	for (const { path } of outputs.slice(0, -20)) await computer.remove(path, { force: true });
 }
 
 const NO_PROGRAM = /ENOENT: command not found on sidecar path|^\/bin\/sh: 1: .*: not found/; // agentOS says the first, Linux the second

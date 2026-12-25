@@ -26,6 +26,8 @@ export type Command = {
 	command: string | readonly string[];
 	cwd: string;
 	env?: Readonly<Record<string, string>>;
+	/** The computer is awake and the program starts. */
+	onStart?(): void;
 	onOutput(stream: "stdout" | "stderr", data: Uint8Array): void | Promise<void>;
 };
 
@@ -36,8 +38,8 @@ export function openComputer(send: Send) {
 	async function call(op: string, args: unknown, signal?: AbortSignal, data?: Uint8Array): Promise<Response> {
 		const response = await send(op, pack(args, data), signal);
 		if (response.ok) return response;
-		const { code, message } = (await response.json()) as { code: ErrorCode; message: string };
-		throw new ComputerError(code, message);
+		const { code, message, group } = (await response.json()) as { code: ErrorCode; message: string; group?: string };
+		throw new ComputerError(group ? "unknown" : code, message); // Rivet's own errors have a group, and codes of their own
 	}
 	const ask = async (...args: Parameters<typeof call>) => (await call(...args)).json();
 
@@ -50,24 +52,29 @@ export function openComputer(send: Send) {
 		remove: (path: string, options: { recursive?: boolean; force?: boolean }, signal?: AbortSignal): Promise<void> => ask("remove", { path, ...options }, signal),
 		rename: (from: string, to: string, signal?: AbortSignal): Promise<void> => ask("rename", { from, to }, signal),
 
+		/** If a big file changes between its parts, it is read again, so that no two versions get mixed. */
 		async read(path: string, signal?: AbortSignal): Promise<Uint8Array> {
-			const parts: Uint8Array[] = [];
-			let offset = 0, part: Uint8Array;
-			do {
-				part = new Uint8Array(await (await call("read", { path, offset, length: PART }, signal)).arrayBuffer());
-				parts.push(part);
-				offset += part.length;
-			} while (part.length === PART);
-			return Buffer.concat(parts);
+			const part = async (offset: number) => new Uint8Array(await (await call("read", { path, offset, length: PART }, signal)).arrayBuffer());
+			const start = await part(0);
+			if (start.length < PART) return start;
+			for (let tries = 1; ; tries++) {
+				const before = await computer.stat(path, true, signal);
+				const parts: Uint8Array[] = [];
+				do parts.push(await part(parts.length * PART)); while (parts.at(-1)!.length === PART);
+				const after = await computer.stat(path, true, signal);
+				// A log that grows all the time is taken as it is.
+				if ((after.mtimeMs === before.mtimeMs && after.size === before.size) || tries === 3) return Buffer.concat(parts);
+			}
 		},
 
 		/** Makes missing parent folders. A big file is sent under another name first, so the old one is replaced whole or not at all. */
 		async write(path: string, data: Uint8Array, signal?: AbortSignal): Promise<void> {
 			if (data.length <= PART) return ask("write", { path }, signal, data);
-			const unfinished = `${path}.${crypto.randomUUID()}.part`;
+			const target = await computer.realpath(path, signal).catch(() => path); // a link stays a link; a new file has no real path yet
+			const unfinished = `${target}.${crypto.randomUUID()}.part`;
 			try {
 				await computer.append(unfinished, data, signal);
-				await computer.rename(unfinished, path, signal);
+				await ask("replace", { from: unfinished, to: target }, signal);
 			} catch (error) {
 				await computer.remove(unfinished, { force: true }).catch(() => {});
 				throw error;
@@ -79,9 +86,12 @@ export function openComputer(send: Send) {
 		},
 
 		/** Runs a command to its end and gives its exit code. `signal` stops it. The computer stays awake until then. */
-		async run({ onOutput, ...command }: Command, signal?: AbortSignal): Promise<number> {
+		async run({ onStart, onOutput, ...command }: Command, signal?: AbortSignal): Promise<number> {
 			const response = await call("run", { id: crypto.randomUUID(), ...command }, signal);
+			let started = false;
 			for await (const { kind, data } of frames(response.body!)) {
+				if (!started) onStart?.();
+				started = true;
 				if (kind === OUT) await onOutput("stdout", data);
 				if (kind === ERR) await onOutput("stderr", data);
 				if (kind === EXIT) return Number(Buffer.from(data).toString());

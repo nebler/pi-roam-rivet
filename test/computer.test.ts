@@ -8,8 +8,9 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
-import { type Computer, HOME, PART } from "../computer/client.ts";
+import { type Computer, HOME, openComputer, PART } from "../computer/client.ts";
 import { startAgentOs } from "../computer/machine.ts";
+import { unpack } from "../computer/wire.ts";
 import { HostProcess } from "../host-process.ts";
 import { run, until, wait, world } from "./kit.ts";
 
@@ -29,6 +30,23 @@ const code = (wanted: string) => (error: any) => {
 	assert.equal(error.code, wanted, error.message);
 	return true;
 };
+
+test("a file that is replaced while it is read is read again", async () => {
+	let letter = "a";
+	const c = openComputer(async (op, body) => {
+		if (op === "stat") return Response.json({ size: PART + 1, mtimeMs: letter.charCodeAt(0) });
+		const { offset } = unpack(body).args;
+		const answer = new Response(Buffer.alloc(offset === 0 ? PART : 1, letter));
+		if (offset === 0) letter = letter === "a" ? "b" : "c"; // twice, each time after the first part
+		return answer;
+	});
+	assert.equal(new Set(await c.read("/file")).size, 1);
+});
+
+test("an error of Rivet itself has no code that Pi knows", async () => {
+	const c = openComputer(async () => Response.json({ group: "actor", code: "invalid_key", message: "Too long" }, { status: 400 }));
+	await assert.rejects(c.list(HOME), code("unknown"));
+});
 
 part("files", 5000, async (w) => {
 	const c = w.computer("with / odd, ü key");

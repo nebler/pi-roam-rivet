@@ -68,6 +68,13 @@ export const changes: Record<string, FileCall> = {
 	},
 
 	rename: ({ fs }, { from, to }) => fs.rename(from, to),
+
+	/** Puts the file `from` in the place of `to`, with the rights that `to` had. */
+	async replace(machine, { from, to }) {
+		const old = await look(machine, to, true);
+		if (old) await machine.fs.chmod(from, old.mode & 0o7777);
+		await machine.fs.rename(from, to);
+	},
 };
 
 async function list(machine: AgentOsFiles, { path }: { path: string }): Promise<Entry[]> {

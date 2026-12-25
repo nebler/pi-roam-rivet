@@ -8,7 +8,7 @@ import { HOME } from "./client.ts";
 import { openDisk } from "./disk.ts";
 import { asComputerError, changes, reads } from "./files.ts";
 import { toolFiles } from "./tools.ts";
-import { ERR, OUT } from "./wire.ts";
+import { ALIVE, ERR, OUT } from "./wire.ts";
 
 const USER = 1000; // agentOS runs programs as this user
 
@@ -17,8 +17,8 @@ export type Program = { command: string | string[]; cwd: string; env?: Record<st
 export type Machine = {
 	/** Does one file call. */
 	call(op: string, args: any, data: Uint8Array): Promise<unknown>;
-	/** Runs a program to its end and gives its exit code. `tell` gets its output, `signal` stops it. */
-	run(program: Program, signal: AbortSignal, tell: (kind: number, data: Uint8Array) => void): Promise<number>;
+	/** Runs a program to its end and gives its exit code. `tell` gets ALIVE when it starts and then its output, `signal` stops it. */
+	run(program: Program, signal: AbortSignal, tell: (kind: number, data?: Uint8Array) => void): Promise<number>;
 	save(): Promise<void>;
 	isStopping(): boolean;
 	stop(): Promise<void>;
@@ -110,6 +110,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		},
 		async run({ command, cwd, env }, signal, tell) {
 			await tools;
+			tell(ALIVE);
 			const [program, ...args] = typeof command === "string" ? ["sh", "-c", command] : command;
 			const { pid } = await vm.process.spawn(program!, args, {
 				cwd,

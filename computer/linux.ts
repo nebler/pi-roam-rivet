@@ -10,7 +10,7 @@ import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter
 import type { RawAccess } from "rivetkit/db";
 import { ComputerError, type Entry, type ErrorCode, HOME } from "./client.ts";
 import { type Machine, oneByOne } from "./machine.ts";
-import { OUT, READS } from "./wire.ts";
+import { ALIVE, OUT, READS } from "./wire.ts";
 
 export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, once there is a container
 const FILE_CALL_MS = 50_000; // reading a named pipe, for example, never ends; Rivet itself gives up on a call after 60 seconds
@@ -62,6 +62,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		mkdir: ({ path, recursive }) => sh(`mkdir ${recursive ? "-p" : ""} "$1"`, path),
 		remove: ({ path, recursive, force }) => sh(`rm -d ${recursive ? "-r" : ""} ${force ? "-f" : ""} "$1"`, path),
 		rename: ({ from, to }) => sh('mv -fT "$1" "$2"', from, to),
+		replace: ({ from, to }) => sh('[ ! -e "$2" ] || chmod --reference="$2" "$1"; mv -fT "$1" "$2"', from, to),
 	};
 
 	const inTurn = oneByOne();
@@ -74,6 +75,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		},
 		/** The provider gives a program's output and errors as one stream. */
 		async run({ command, cwd, env }, signal, tell) {
+			tell(ALIVE);
 			const line = quote(typeof command === "string" ? ["bash", "-c", command] : command);
 			const { exitCode } = await sandbox.exec(line, { cwd, ...(env && { env }), signal, onData: (data) => tell(OUT, data) });
 			return exitCode ?? 137;

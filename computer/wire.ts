@@ -1,7 +1,7 @@
 // How a call to a computer travels: a POST whose body is the arguments as JSON, a newline, then raw bytes.
 // A command's output comes back as frames: 1 byte for the kind, 4 bytes for the length, then the data.
 
-export const ALIVE = 0; // nothing new; keeps a quiet line open
+export const ALIVE = 0; // the program starts, or it still runs: keeps a quiet line open
 export const OUT = 1;
 export const ERR = 2;
 export const EXIT = 3; // the last frame: the exit code as text
