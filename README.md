@@ -21,7 +21,7 @@ You need Pi Roam 1.11 and Node 26.15.1 or newer. Rivet runs locally without an a
 
 ```sh
 npm ci --ignore-scripts                          # in this folder
-npx pi-roam plugin install /path/to/this/folder  # where your Pi Roam is
+npx pi-roam plugin install /path/to/this/folder  # where your Pi Roam is, while it runs
 ```
 
 Pi Roam must not run from this folder's own `node_modules`: it refuses a plugin that holds the running Roam.
@@ -39,23 +39,26 @@ The plugin starts Rivet itself when a computer is first needed. The first start 
 agentOS runs JavaScript and WebAssembly. Programs made for Linux, such as the compiler of [Blood](https://github.com/anomalyco/blood), don't start there. For those, a computer can be a Linux container instead. You need Docker:
 
 ```sh
-docker build -t rivet-computer-linux computer           # once, in this folder
-COMPUTER_IMAGE=rivet-computer-linux npx pi-roam start   # new computers are Linux ones now
+docker build -t rivet-computer-linux computer             # once, in this folder
+COMPUTER_IMAGE=rivet-computer-linux npx pi-roam restart   # where your Pi Roam is
 ```
 
-It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer stays the kind it was made as. See `computer/linux.ts`.
+It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer gets its kind when it is first used, and keeps it. See `computer/linux.ts`.
 
 What is different:
 
 - **Docker keeps the files, not the actor.** If somebody deletes the container, they are gone. All of the container is kept, not only the home folder.
 - **A container is a weaker wall than agentOS, so use it only for code you trust.** At every wake the actor blocks IPv6, private networks and the addresses this machine has at that moment. The internet and DNS stay open. The rules come a moment after the container starts, so they are a precaution, not a guarantee.
-- Commands run as a normal user who can't become root, with at most 4 GiB of memory. The disk they use is not limited.
-- The provider gives a program's output and errors as one stream, and holds all of it in memory until the program ends. A very large output can use up that memory.
+- Commands run as a normal user who can't become root, with at most 4 GiB of memory. CPU and disk are not limited.
+- A program started with `&` goes on after its command, until the computer sleeps. Taking the computer away from the chat doesn't stop it.
+- The provider gives a program's output and errors as one stream, and holds all of it in memory until the program ends. A command with more than 512 MB of output fails.
 - If Rivet crashes, the container goes on until the computer is used again. Then it starts anew, and old programs have ended.
-- Removal needs Docker running. If waking fails, Roam can retry. `docker ps -a` shows it as `rivet-sandbox-…`.
+- Removal needs Docker running. `docker ps -a` shows the containers as `rivet-sandbox-…`.
 - Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
 
-**Why not agentOS with [a sandbox attached](https://rivet.dev/agentos/docs/sandboxes)?** That sandbox is deleted when agentOS stops, so its files would be gone after every sleep. And the agent would have to know that some commands need `agentos-sandbox run-command` in front.
+**Why not agentOS with [a sandbox attached](https://rivet.dev/agentos/docs/sandboxes)?** By default that sandbox is deleted when agentOS stops, so its files would be gone after every sleep. And the agent would have to know that some commands need `agentos-sandbox run-command` in front.
+
+**Why not `sandboxEnv` from the package with the Docker provider?** It is made for Pi's own tools, and can't list, append to, rename or remove files. Pi Roam needs that to show folders and take uploads.
 
 ## How it works
 
@@ -102,7 +105,7 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 
 - It needs 4 GiB of free disk space to start.
 - Not working: programs made for Linux, terminals in the page, web servers and MCP servers on the computer, programs with native parts (Vite, esbuild), `npm init`, and `npx <tool>` for a tool installed in the folder (use `node node_modules/<tool>/…`).
-- It uses a private part of agentOS (`_vfs()` in `computer/machine.ts`), so a new version may break it.
+- It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
 
 ## Tests
 
@@ -112,9 +115,15 @@ They use a real Rivet and real computers. `page.test.ts` and the demo also need 
 npm test               # the computer, Pi's own tests for machines, and who may use a computer
 npm run test:page      # the real Pi Roam in a browser
 COMPUTER_IMAGE=rivet-computer-linux npm run test:linux   # Linux computers; test:page can be run like this too
+```
+
+The demo:
+
+```sh
 npm run demo:roam      # starts a Pi Roam for the demo; sign in to a model there and make a computer
-COMPUTER_IMAGE=rivet-computer-linux node demo/try-blood.ts   # scripted Blood run, without a model
-node demo/record.ts bald "Try out …" "…"   # records a chat; still.ts takes a sharp picture of one answer
+node demo/record.ts my-take "Try out …" "…"   # records a chat there; still.ts takes a sharp picture of one answer
+node demo/roam.ts remove   # deletes that Pi Roam, with its sign-in
 COMPUTER_IMAGE=rivet-computer-linux node demo/rehearse.ts    # tries the recorder with a scripted model
-npm run demo           # makes demo/demo.mp4 from the recording
+COMPUTER_IMAGE=rivet-computer-linux node demo/try-blood.ts   # scripted Blood run, without a model
+npm run demo           # makes demo/demo.mp4 from its recording, which is too big for git (1.3 GB in demo/takes/bald)
 ```
