@@ -13,7 +13,7 @@ export async function openRoam(link: string, deviceScaleFactor = 1) {
 	await page.waitForURL((url) => !url.pathname.includes("sign-in"));
 
 	return {
-		browser, page, button, text,
+		browser, page,
 		async makeComputer() {
 			await page.goto(home);
 			await button("Settings").click();
@@ -47,7 +47,5 @@ export async function openRoam(link: string, deviceScaleFactor = 1) {
 		send: () => page.keyboard.press("Enter"),
 		/** What the chat says about the computer: awake, asleep, starting… */
 		state: () => page.locator("[data-rivet-chat-state]").getAttribute("data-rivet-chat-state"),
-		/** The page inside the open HTML file. */
-		file: page.frameLocator("iframe"),
 	};
 }

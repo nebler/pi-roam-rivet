@@ -30,7 +30,8 @@ export function stage({ model, folder: kept, sleepMs = 5000 }: Options) {
 
 	const env = { ...process.env, HOME: at("home"), COMPUTER_SLEEP_MS: String(sleepMs) };
 	mkdirSync(at("home/.cache"), { recursive: true });
-	if (isNew) cpSync(join(process.env.HOME!, ".cache/agentos"), at("home/.cache/agentos"), { recursive: true }); // spares the download
+	const tools = join(process.env.HOME!, ".cache/agentos");
+	if (isNew && existsSync(tools)) cpSync(tools, at("home/.cache/agentos"), { recursive: true }); // spares the download
 	function roam(...args: string[]): string {
 		const { stdout, stderr, status } = spawnSync(process.execPath, [join(HERE, "node_modules/@earendil-works/pi-roam/dist/pi-roam.js"), ...args, "--dir", at("pi")], { env, encoding: "utf8" });
 		if (status !== 0) throw new Error(`pi-roam ${args[0]}: ${stdout}${stderr}`);
