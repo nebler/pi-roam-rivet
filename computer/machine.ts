@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { AgentOs } from "@rivet-dev/agentos";
 import type { RawAccess } from "rivetkit/db";
-import { HOME } from "./client.ts";
+import { ComputerError, HOME } from "./client.ts";
 import { openDisk } from "./disk.ts";
 import { asComputerError, changes, reads } from "./files.ts";
 import { toolFiles } from "./tools.ts";
@@ -20,7 +20,6 @@ export type Machine = {
 	/** Runs a program to its end and gives its exit code. `tell` gets ALIVE when it starts and then its output, `signal` stops it. */
 	run(program: Program, signal: AbortSignal, tell: (kind: number, data?: Uint8Array) => void): Promise<number>;
 	save(): Promise<void>;
-	isStopping(): boolean;
 	stop(): Promise<void>;
 };
 
@@ -93,18 +92,21 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	}
 
 	const inTurn = oneByOne(); // our own changes and the saves, so that no save sees half a change
-	const save = () => inTurn(() => disk.save());
-	let stopping = false;
+	const save = () => disk.save().catch((error) => {
+		console.error("computer: not saved:", error);
+		throw new ComputerError("unknown", "The last changes to the files could not be saved. Roam's log says why");
+	});
 	const running = started.move();
 
 	return {
 		async call(op, args, data) {
-			if (Object.hasOwn(reads, op)) return reads[op]!({ fs, vm }, args, data);
+			const work = () => (reads[op] ?? changes[op])!({ fs, vm }, args, data).catch((error) => { throw asComputerError(error); });
+			if (Object.hasOwn(reads, op)) return work();
 			if (!Object.hasOwn(changes, op)) throw new Error(`No such call: ${op}`);
 			// One turn for both: if the computer is told to sleep meanwhile, it waits for this save.
 			return inTurn(async () => {
-				const result = await changes[op]!({ fs, vm }, args, data);
-				await disk.save();
+				const result = await work();
+				await save();
 				return result;
 			});
 		},
@@ -127,13 +129,11 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 				(error) => { tell(ERR, Buffer.from(`${asComputerError(error).message}\n`)); return 127; }, // no such program
 			);
 		},
-		save,
-		isStopping: () => stopping,
+		save: () => inTurn(save),
 		async stop() {
-			stopping = true;
 			await tools;
 			try {
-				await save();
+				await inTurn(save);
 			} finally {
 				await running.disposeAsync();
 			}

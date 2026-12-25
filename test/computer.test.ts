@@ -113,7 +113,7 @@ part("not saved", 5000, async (w) => {
 	const running = run(c, "head -c 100000 /dev/zero > big; mkdir now; sleep 3"); // a new folder makes agentOS write its blocks
 	await until("written", () => c.stat(`${HOME}/now`, false).then(() => true, () => false));
 	rmSync(`${w.folder}/awake/${w.awake()[0]}/blocks`, { recursive: true });
-	await assert.rejects(running, /ENOENT/, "the chat hears why");
+	await assert.rejects(running, /^ComputerError: The last changes to the files could not be saved. Roam's log says why$/);
 });
 
 test("a page that looks doesn't start a broken Rivet again and again", async () => {

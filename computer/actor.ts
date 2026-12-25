@@ -3,7 +3,6 @@ import { actor } from "rivetkit";
 import { db, type RawAccess } from "rivetkit/db";
 import { TABLES } from "./disk.ts";
 import { ComputerError, type Entry } from "./client.ts";
-import { asComputerError } from "./files.ts";
 import { CONTAINER_TABLE, deleteContainers, startLinux } from "./linux.ts";
 import { type Machine, type Program, startAgentOs } from "./machine.ts";
 import { ALIVE, EXIT, FAILED, FALLING_ASLEEP, frame, unpack } from "./wire.ts";
@@ -14,7 +13,6 @@ export const computer = actor({
 	options: {
 		sleepTimeout: Number(process.env.COMPUTER_SLEEP_MS ?? 30_000),
 		sleepGracePeriod: 60_000, // saving the files at sleep may take a while
-		createVarsTimeout: 120_000,
 	},
 	db: db({
 		onMigrate: async (tables) => {
@@ -22,31 +20,31 @@ export const computer = actor({
 			for (const table of [...TABLES, CONTAINER_TABLE]) await tables.execute(table);
 		},
 	}),
-	createVars: async (c): Promise<{ machine: Machine }> => ({
-		machine: await start(c).catch((error) => broken(c, error)),
-	}),
-	onSleep: (c) => c.vars.machine.stop(),
-	onDestroy: (c) => c.vars.machine.stop(),
+	createVars: (): { machine?: Promise<Machine>; stopping?: true } => ({}),
+	onSleep: stop,
+	onDestroy: stop,
 	actions: {
 		/** Not in `onDestroy`: Rivet deletes the actor even if that fails, and then Roam would not try again. */
 		async delete(c) {
+			await c.vars.machine?.catch(() => {}); // a start may still make a container
 			if (await isLinux(c.db)) await deleteContainers(c.actorId);
 			c.destroy();
 		},
 	},
 
 	async onRequest(c, request) {
-		const { machine } = c.vars;
 		const op = new URL(request.url).pathname.slice(1);
 		try {
 			const { args, data } = unpack(new Uint8Array(await request.arrayBuffer()));
-			if (machine.isStopping()) return fallingAsleep();
-			if (op === "run") return await run(c, args);
+			if (c.vars.stopping) return fallingAsleep();
+			const machine = await started(c);
+			if (c.aborted) return fallingAsleep(); // the start took so long that the caller has gone
+			if (op === "run") return await run(c, machine, args);
 
 			const result = await machine.call(op, args, data);
 			return new Response(result instanceof Uint8Array ? Buffer.from(result) : JSON.stringify(result ?? null));
 		} catch (error) {
-			const { code, message } = asComputerError(error);
+			const { code, message } = tellable(error);
 			return Response.json({ code, message }, { status: 400 });
 		}
 	},
@@ -55,7 +53,21 @@ export const computer = actor({
 /** Rivet sometimes still hands us a call then. Nothing was done yet, so it can be made again, which wakes the computer. */
 const fallingAsleep = () => Response.json({ code: FALLING_ASLEEP }, { status: 400 });
 
-const start = async (c: any): Promise<Machine> => ((await isLinux(c.db)) ? startLinux(c) : startAgentOs(c.db));
+/** The first call starts the machine, and after a failed start the next one tries again. Not in `createVars`: if that
+ * fails or takes too long, Rivet starts the actor again and again, and no call gets an answer. */
+function started(c: any): Promise<Machine> {
+	const start = async () => ((await isLinux(c.db)) ? startLinux(c) : startAgentOs(c.db));
+	return c.vars.machine ??= start().catch((error) => {
+		c.vars.machine = undefined;
+		throw error;
+	});
+}
+
+async function stop(c: any): Promise<void> {
+	c.vars.stopping = true;
+	const machine: Machine | undefined = await c.vars.machine?.catch(() => {});
+	await machine?.stop();
+}
 
 /** A computer stays the kind it is. Only one that has nothing yet becomes the kind that is set now. */
 async function isLinux(db: RawAccess): Promise<boolean> {
@@ -64,22 +76,18 @@ async function isLinux(db: RawAccess): Promise<boolean> {
 	return container !== undefined || (!disk && !!process.env.COMPUTER_IMAGE);
 }
 
-/** Takes the place of a machine that didn't start. A call gets the reason, and the next one starts the computer again. */
-function broken(c: any, error: unknown): Machine {
-	console.error("computer: not started:", error);
-	const fail = async () => {
-		c.sleep();
-		throw error;
-	};
-	return { call: fail, run: fail, save: async () => {}, isStopping: () => false, stop: async () => {} };
+/** Any other error may name folders or addresses of the host, which are not for the chat. */
+function tellable(error: unknown): ComputerError {
+	if (error instanceof ComputerError) return error;
+	console.error("computer:", error);
+	return new ComputerError("unknown", "The computer could not do this. Roam's log says why");
 }
 
 /** Runs a command. The answer is its output while it runs, and at the end its exit code. */
-async function run(c: any, { id, ...program }: Program & { id: string }): Promise<Response> {
-	const machine: Machine = c.vars.machine;
+async function run(c: any, machine: Machine, { id, ...program }: Program & { id: string }): Promise<Response> {
 	const { kind } = (await machine.call("stat", { path: program.cwd, follow: true }, new Uint8Array())) as Entry;
 	if (kind !== "directory") throw new ComputerError("not_directory", `Not a folder: ${program.cwd}`);
-	if (machine.isStopping()) return fallingAsleep();
+	if (c.vars.stopping) return fallingAsleep();
 	// If the answer to this call gets lost, it may be sent again. This row makes the second one fail.
 	await c.db.execute("INSERT INTO runs VALUES (?, ?)", id, Date.now());
 	await c.db.execute("DELETE FROM runs WHERE at < ?", Date.now() - 3_600_000);
@@ -113,13 +121,13 @@ async function run(c: any, { id, ...program }: Program & { id: string }): Promis
 
 	const timer = setInterval(() => {
 		tell(ALIVE);
-		machine.save().catch((error) => console.error("computer: not saved:", error)); // a crash loses less of a long run
+		machine.save().catch(() => {}); // a crash loses less of a long run
 	}, 20_000);
 	const finish = async () => {
 		const code = await machine.run(program, stopped.signal, tell).finally(() => clearInterval(timer));
 		await machine.save(); // the exit code is told only once the files are kept
 		end(EXIT, String(code));
 	};
-	c.keepAwake(finish().catch((error) => end(FAILED, asComputerError(error).message)));
+	c.keepAwake(finish().catch((error) => { if (open) end(FAILED, tellable(error).message); }));
 	return new Response(output);
 }

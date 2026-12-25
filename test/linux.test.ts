@@ -60,13 +60,21 @@ part("files", 10_000, async (c) => {
 	await c.remove(`${HOME}/a`, { recursive: true });
 	await c.remove(`${HOME}/a`, { force: true });
 	await run(c, "mkfifo pipe");
-	const waiting = text(c, "pipe");
-	await wait(1000);
-	assert.equal(await text(c, "log").then((log) => log.length), 2 * PART, "a named pipe doesn't hold up the others");
-	await run(c, "echo end > pipe");
-	assert.equal(await waiting, "end\n");
+	await assert.rejects(text(c, "pipe"), /named pipe/);
+	await assert.rejects(c.write(`${HOME}/pipe`, Buffer.from("x")), /named pipe/);
 	await run(c, "mkdir many; touch many/{1..3000}");
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
+});
+
+part("reads beside writes", 10_000, async (c) => {
+	const write = (n: number) => c.write(`${HOME}/file`, Buffer.alloc(200_000, `${n % 10}`));
+	await write(0);
+	let writing = true;
+	const writes = (async () => { for (let n = 1; n <= 40; n++) await write(n); })().finally(() => { writing = false; });
+	const seen: string[] = [];
+	while (writing) seen.push(await text(c, "file"));
+	await writes;
+	assert.deepEqual(seen.filter((read) => !/^(.)\1{199999}$/.test(read)).map((read) => read.length), [], "no half-written file");
 });
 
 part("commands", 10_000, async (c) => {
@@ -143,6 +151,15 @@ part("removal", 2000, async (c, w, container, containers) => {
 	assert.ok(Date.now() - start < 15_000);
 	await w.destroy("linux");
 	await until("deleted", async () => (await w.state("linux")) === "new");
+});
+
+part("a start that fails", 10_000, async (_c, w, first, containers) => {
+	const back = changeDocker((script) => script.replace('exec docker "$@"', '[ "$1" != update ] && exec docker "$@"'));
+	const c = w.computer("second");
+	await assert.rejects(c.list(HOME), /^ComputerError: The computer could not do this. Roam's log says why$/, "no details of this machine");
+	assert.deepEqual(containers(), [first], "its container is not kept");
+	back();
+	await c.list(HOME); // starts it again
 });
 
 part("killed while it is made", 10_000, async (_c, w, first, containers) => {

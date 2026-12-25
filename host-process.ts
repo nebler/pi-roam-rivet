@@ -3,10 +3,11 @@ import { type ChildProcess, fork } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 import { createClient } from "rivetkit/client";
 import type { Send } from "./computer/client.ts";
-import { FALLING_ASLEEP, READS } from "./computer/wire.ts";
+import { FALLING_ASLEEP } from "./computer/wire.ts";
 
 export type State = "awake" | "asleep" | "starting" | "new" | "unknown";
 
+const READS = ["stat", "list", "realpath", "read"]; // calls that change nothing
 const PATIENCE_MS = 60_000; // how long reads are made again; a killed Rivet needs up to 30 seconds
 
 type Rivet = { endpoint: string; token: string; client: ReturnType<typeof createClient<any>> };

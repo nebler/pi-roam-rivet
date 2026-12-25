@@ -10,29 +10,26 @@ import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter
 import type { RawAccess } from "rivetkit/db";
 import { ComputerError, type Entry, type ErrorCode, HOME } from "./client.ts";
 import { type Machine, oneByOne } from "./machine.ts";
-import { ALIVE, OUT, READS } from "./wire.ts";
+import { ALIVE, OUT } from "./wire.ts";
 
 export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, once there is a container
-const FILE_CALL_MS = 50_000; // reading a named pipe, for example, never ends; Rivet itself gives up on a call after 60 seconds
+const FILE_CALL_MS = 50_000; // Rivet itself gives up on a call after 60 seconds, without a reason
 
 export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
 	const provider = dockerProvider({ image: process.env.COMPUTER_IMAGE!, cwd: HOME }); // the image is only for a new container
-	let [row] = await c.db.execute<{ id: string }>("SELECT id FROM container");
+	const [row] = await c.db.execute<{ id: string }>("SELECT id FROM container");
 	if (row) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
-	else {
-		await deleteContainers(c.actorId); // one from a start that crashed
-		row = { id: await provider.create(c) };
-		await c.db.execute("INSERT INTO container VALUES (?)", row.id);
-	}
-	const { id } = row;
+	else await deleteContainers(c.actorId); // one from a start that crashed
+	const id = row?.id ?? (await provider.create(c));
 	const sandbox = await provider.connect(c, id);
-	if (!sandbox) throw new Error("The computer's container was deleted, and its files with it");
+	if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
 	try {
 		await fence(id);
 	} catch (error) {
-		await provider.suspend!(c, id);
+		await (row ? provider.suspend! : provider.destroy!)(c, id);
 		throw error;
 	}
+	if (!row) await c.db.execute("INSERT INTO container VALUES (?)", id); // only now: an image that doesn't work is not kept
 
 	/** Runs a small script in the container and gives its output. */
 	const sh = async (script: string, ...args: string[]): Promise<string> => {
@@ -46,7 +43,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 	const put = async (into: ">" | ">>", path: string, data: Uint8Array): Promise<void> => {
 		const text = `/tmp/${crypto.randomUUID()}`;
 		await sandbox.writeFile(text, Buffer.from(data).toString("base64"));
-		await sh(`trap 'rm "$2"' EXIT; mkdir -p "$(dirname "$1")"; base64 -d "$2" ${into} "$1"`, path, text);
+		await sh(`trap 'rm "$2"' EXIT; ${NO_PIPE}; mkdir -p "$(dirname "$1")"; base64 -d "$2" ${into} "$1"`, path, text);
 	};
 
 	const files: Record<string, (args: any, data: Uint8Array) => Promise<unknown>> = {
@@ -55,7 +52,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 			: await sh(`find "$1" -maxdepth 0 ${PRINT}`, path))[0],
 		list: async ({ path }) => entries(await sh(`find "$1/" -mindepth 1 -maxdepth 1 ${PRINT}`, path)),
 		realpath: async ({ path }) => (await sh('realpath -ez "$1"', path)).slice(0, -1),
-		read: async ({ path, offset, length }) => Buffer.from(await sh('dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none | base64 -w0', path, `${offset}`, `${length}`), "base64"),
+		read: async ({ path, offset, length }) => Buffer.from(await sh(`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none | base64 -w0`, path, `${offset}`, `${length}`), "base64"),
 		write: ({ path }, data) => put(">", path, data),
 		append: ({ path }, data) => put(">>", path, data),
 		truncate: ({ path, size }) => sh('file=$(realpath -e "$1"); truncate -s "$2" "$file"', path, `${size}`),
@@ -66,12 +63,10 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 	};
 
 	const inTurn = oneByOne();
-	let stopping = false;
 	return {
 		async call(op, args, data) {
 			if (!Object.hasOwn(files, op)) throw new Error(`No such call: ${op}`);
-			const work = () => files[op]!(args, data);
-			return READS.includes(op) ? work() : inTurn(work);
+			return inTurn(() => files[op]!(args, data)); // reads too, so that they don't see half a change
 		},
 		/** The provider gives a program's output and errors as one stream. */
 		async run({ command, cwd, env }, signal, tell) {
@@ -81,11 +76,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 			return exitCode ?? 137;
 		},
 		save: async () => {}, // Docker keeps the files
-		isStopping: () => stopping,
-		async stop() {
-			stopping = true;
-			await inTurn(async () => provider.suspend!(c, id)); // after the changes it took
-		},
+		stop: () => inTurn(async () => provider.suspend!(c, id)), // after the calls it took
 	};
 }
 
@@ -115,6 +106,9 @@ async function fence(id: string): Promise<void> {
 
 const quote = (words: readonly string[]) => words.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
 
+/** Reading or writing one waits for the other side, and meanwhile every other call would wait too. */
+const NO_PIPE = '[ ! -p "$1" ] || { echo "A named pipe can only be used by a command: $1" >&2; exit 1; }';
+
 const PRINT = String.raw`-printf '%y\0%s\0%T@\0%p\0'`;
 
 function entries(printed: string): Entry[] {
@@ -130,7 +124,7 @@ function entries(printed: string): Entry[] {
 const ERRORS: [RegExp, ErrorCode][] = [
 	[/No such file or directory/, "not_found"],
 	[/Not a directory/, "not_directory"],
-	[/Is a directory/, "is_directory"],
+	[/Is a directory|cannot overwrite directory/, "is_directory"],
 	[/Permission denied|not permitted/, "permission_denied"],
 	[/File exists|not empty|Too many levels/, "invalid"],
 ];
