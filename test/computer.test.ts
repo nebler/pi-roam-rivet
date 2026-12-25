@@ -107,9 +107,11 @@ for (const how of ["kill", "killEngine"] as const) {
 	part(how, 5000, async (w) => {
 		const c = w.computer("k");
 		await run(c, ["node", "-e", "const fs = require('fs'); for (let i = 0; i < 300; i++) fs.writeFileSync('f' + i, 'x')"]);
+		await c.write(`${HOME}/last`, Buffer.from("kept"));
 		w[how]();
 		const killed = Date.now();
-		assert.equal((await c.list(HOME)).length, 300, "a read waits until Rivet is back");
+		assert.equal((await c.list(HOME)).length, 301, "a read waits until Rivet is back");
+		assert.equal(await text(c, "last"), "kept", "a file call is saved once it returns");
 		console.log(`# ${how}: back after ${Date.now() - killed} ms`);
 
 		const interrupted = run(c, "echo once >> count; sleep 20");
@@ -127,12 +129,19 @@ part("saving", 5000, async (w) => { // programs must be able to write while thei
 	await run(c, ["node", "-e", "const fs = require('fs'); for (let i = 0; i < 2000; i++) fs.writeFileSync('f' + i, 'x')"]);
 	const writer = run(c, ["node", "-e", `
 		const fs = require("fs"); let failed = 0, n = 0;
-		for (const end = Date.now() + 12000; Date.now() < end; n++) try { fs.writeFileSync("w" + n % 50, "y".repeat(n % 9000)); } catch { failed++; }
+		for (const end = Date.now() + 12000; Date.now() < end; n++) try {
+			fs.writeFileSync("w" + n % 50, "y".repeat(n % 9000));
+			fs.writeFileSync("big" + n % 2, Buffer.alloc(70000, n + " ")); // often replaced before the save has read it, which then looks again
+		} catch { failed++; }
 		console.log(failed + " of " + (n > 100 ? "many" : n))`]);
 	let busy = true;
 	writer.finally(() => { busy = false; }).catch(() => {});
-	while (busy) await run(c, "echo x > short");
+	const kept = (n: number) => Buffer.alloc(200_000, `${n} `);
+	let count = 0;
+	for (; busy; count++) await c.write(`${HOME}/kept${count}`, kept(count));
 	assert.equal((await writer).stdout, "0 of many\n");
+	await w.asleep("saving");
+	for (let n = 0; n < count; n++) assert.equal(Buffer.compare(await c.read(`${HOME}/kept${n}`), kept(n)), 0, `file ${n} of ${count}`);
 });
 
 part("apart", 5000, async (w) => {
