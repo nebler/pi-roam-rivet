@@ -1,4 +1,4 @@
-// Makes demo.mp4 and demo.png from the recordings and film.html: npm run demo. Needs Google Chrome and ffmpeg.
+// Makes demo.mp4 and demo.png from the recording and film.html: npm run demo. Needs Google Chrome and ffmpeg.
 // node demo/film.ts 3 7.5   saves only the pictures at these seconds, for a look.
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -7,23 +7,20 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 
-const HERE = import.meta.dirname, out = join(HERE, "out"), FPS = 60, PARTS = 6, COVER = 30;
+const HERE = import.meta.dirname, out = join(HERE, "out"), FPS = 60, PARTS = 6, COVER = 14.5;
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out);
 
-const takes = Object.fromEntries(["first", "steps", "play", "later", "dance"].map((name) => {
-	const { pictures, events } = JSON.parse(readFileSync(join(HERE, "takes", name, "take.json"), "utf8"));
-	return [name, { events, pictures: pictures.map((at: number, n: number) => [at, n]).sort(([a]: number[], [b]: number[]) => a! - b!) }];
-}));
-const made = { hex: readFileSync(join(HERE, "made/pixel.hex"), "utf8"), wasm: [...readFileSync(join(HERE, "made/pixel.wasm"))] };
+const take = JSON.parse(readFileSync(join(HERE, "takes/bald/take.json"), "utf8"));
+const pictures = take.pictures.map((at: number, n: number) => [at, n]).sort(([a]: number[], [b]: number[]) => a! - b!);
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--allow-file-access-from-files"] });
 async function open() {
 	const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
 	page.on("pageerror", (error) => { throw error; });
-	await page.addInitScript(`window.takes = ${JSON.stringify(takes)}; window.made = ${JSON.stringify(made)}`);
+	await page.addInitScript(`window.pictures = ${JSON.stringify(pictures)}`);
 	await page.goto(pathToFileURL(join(HERE, "film.html")).href);
-	await page.evaluate("Promise.all([document.fonts.load('20px Sans'), document.fonts.load('20px Mono')]).then(() => {})");
+	await page.evaluate("document.fonts.load('700 20px Sans').then(() => {})");
 	return (t: number) => page.evaluate(`draw(${t})`).then(() => page.screenshot({ type: "jpeg", quality: 96 }));
 }
 

@@ -3,11 +3,15 @@
 A plugin for [Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam). It gives the agent a small computer of its own, which is a Rivet actor, instead of your laptop.
 The computer sleeps when nobody uses it. The next message wakes it, and its files are still there.
 
-[![An agent tries ZeroLang on its own computer](demo/demo.png)](demo/demo.mp4)
+[![A skeleton in a space suit at a small computer, next to a planet with a bleeding ring](demo/film.png)](demo/film.mp4)
 
-[Watch the ZeroLang demo](demo/demo.mp4). The recording is edited and sped up, with captions, a label and a mouse drawn on top. See [the files](demo/made).
+[The film](demo/film.mp4) (one minute, with sound) is an animation. [The recording](demo/demo.mp4) (36 seconds, no sound) shows the real run behind it, cut and partly sped up:
 
-On a [Linux computer](#a-linux-computer), an agent tried [Blood](https://github.com/anomalyco/blood): it installed the language and [wrote a program](demo/blood/real/main.blood) that drew [a bleeding planet](demo/blood/real/picture.jpg). [What was said](demo/blood/real/chat.md).
+[![Pi Roam next to the picture that the agent's program drew](demo/demo.png)](demo/demo.mp4)
+
+An agent installed [Blood](https://github.com/anomalyco/blood), a new language, on its own [Linux computer](#a-linux-computer) and wrote a program that drew a bleeding planet. The computer fell asleep. Then somebody said that a new version was out. That message woke the computer, and the agent installed the new version and ran the same program again. [What was said](demo/blood/real/chat-new-version.md).
+
+It also works without Docker: [an agent tries ZeroLang](demo/zerolang.mp4), with [the files it made](demo/zerolang).
 
 This is a rough version that shows the idea. Tested on an Apple silicon Mac with Pi Roam 1.11.0 and Node 26.15.1.
 
@@ -110,7 +114,7 @@ npm run test:page      # the real Pi Roam in a browser
 COMPUTER_IMAGE=rivet-computer-linux npm run test:linux   # Linux computers; test:page can be run like this too
 npm run demo:roam      # starts a Pi Roam for the demo; sign in to a model there and make a computer
 COMPUTER_IMAGE=rivet-computer-linux node demo/try-blood.ts   # scripted Blood run, without a model
-node demo/record.ts first "Try out …"   # records a chat; then look.ts for the close-ups
+node demo/record.ts bald "Try out …" "…"   # records a chat; still.ts takes a sharp picture of one answer
 COMPUTER_IMAGE=rivet-computer-linux node demo/rehearse.ts    # tries the recorder with a scripted model
-npm run demo           # makes demo/demo.mp4 from the recordings
+npm run demo           # makes demo/demo.mp4 from the recording
 ```
