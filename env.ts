@@ -7,8 +7,9 @@ import { type Computer, ComputerError, HOME } from "./computer/client.ts";
 
 /** Where Roam puts files that people attach. */
 export const UPLOADS = `${HOME}/.pi/uploads`;
-/** Where long output is kept whole. Not in /tmp, which is empty after sleep. */
+/** Where long output is kept. Not in /tmp, which is empty after sleep. */
 export const OUTPUTS = `${HOME}/.pi/output`;
+export const OUTPUT_MAX = 4 * 1024 * 1024; // bytes kept of one output; a computer holds 1 GB in all
 
 export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: string }): ExecutionEnv {
 	const running = new Set<AbortController>();
@@ -172,29 +173,21 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 			throw new ExecutionError("callback_error", toError(error).message, toError(error));
 		}
 	}
-	// Long output is also written to a file, which the agent can read later.
-	// The computer saves its disk after every call, so it gets a lot at once.
-	let held: Uint8Array[] = [], heldBytes = 0, lines = 0, spillPath: string | undefined;
-	async function keep(data: Uint8Array) {
-		if (!spill) return;
-		held.push(data);
-		heldBytes += data.length;
-		if (!spillPath) {
-			lines += Buffer.from(data).toString("latin1").split("\n").length - 1;
-			if (heldBytes <= spill.afterBytes && lines + (data.at(-1) === 10 ? 0 : 1) <= spill.afterLines) return;
-			spillPath = `${OUTPUTS}/${Date.now()}-${crypto.randomUUID()}.log`;
-			await removeOldOutputs(computer);
-		}
-		if (heldBytes >= 1024 * 1024) await writeHeld();
-	}
-	async function writeHeld() {
-		if (!spillPath || held.length === 0) return;
-		const data = Buffer.concat(held);
-		held = [];
-		heldBytes = 0;
-		await computer.append(spillPath, data);
+	const kept: Uint8Array[] = [];
+	let bytes = 0;
+	/** Long output is also kept in a file, which the agent can read later. Gives its path, if there is one.
+	 * It is written at the end: the computer saves its disk after every call, and a command can print faster than that. */
+	async function saveOutput(): Promise<string | undefined> {
+		const output = Buffer.concat(kept);
+		if (!spill || (bytes <= spill.afterBytes && linesOf(output.toString("latin1")).length <= spill.afterLines)) return;
+		await removeOldOutputs(computer);
+		const path = `${OUTPUTS}/${Date.now()}-${crypto.randomUUID()}.log`;
+		const note = bytes > OUTPUT_MAX ? `\n[Only the first ${OUTPUT_MAX / 1024 / 1024} MB of the output are kept here]\n` : "";
+		await computer.write(path, Buffer.concat([output.subarray(0, OUTPUT_MAX), Buffer.from(note)]));
+		return path;
 	}
 
+	let result: Result<ShellExecResult, ExecutionError>;
 	let noProgram = false;
 	try {
 		signal.throwIfAborted();
@@ -202,35 +195,33 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 			command, cwd,
 			...(inheritEnv && options.env && { env }),
 			onStart,
-			async onOutput(stream, data) {
+			onOutput(stream, data) {
 				if (typeof command !== "string") noProgram ||= NO_PROGRAM.test(Buffer.from(data).toString());
-				await keep(data);
+				if (spill && bytes < OUTPUT_MAX) kept.push(data);
+				bytes += data.length;
 				show(stream, data);
 			},
-		}, signal).finally(() => {
-			clearTimeout(timer);
-			return writeHeld();
-		});
+		}, signal);
 		show("stdout");
 		show("stderr");
 		signal.throwIfAborted();
-		if (noProgram && exitCode === 127) return fail("spawn_error", `No such program: ${command[0]}`);
-		return ok(spillPath ? { exitCode, spillPath } : { exitCode });
+		result = noProgram && exitCode === 127 ? fail("spawn_error", `No such program: ${command[0]}`) : ok({ exitCode });
 	} catch (error) {
-		if (signal.aborted) {
-			const stopped = timedOut ? new ExecutionError("timeout", `timeout:${timeout}`) : new ExecutionError("aborted", "aborted");
-			if (spillPath) stopped.spillPath = spillPath;
-			return err(stopped);
-		}
-		if (error instanceof ExecutionError) return err(error);
-		return fail(started ? "unknown" : "spawn_error", toError(error).message, toError(error));
+		if (timedOut) result = fail("timeout", `timeout:${timeout}`);
+		else if (signal.aborted) result = fail("aborted", "aborted");
+		else if (error instanceof ExecutionError) result = err(error);
+		else result = fail(started ? "unknown" : "spawn_error", toError(error).message, toError(error));
 	}
+	clearTimeout(timer);
+	const spillPath = await saveOutput().catch(() => undefined); // how the command ended matters more
+	if (spillPath) (result.ok ? result.value : result.error).spillPath = spillPath;
+	return result;
 }
 
-/** Leaves the 20 newest. Their names begin with their time. */
+/** Makes room for one more, so that there are 20. Their names begin with their time. */
 async function removeOldOutputs(computer: Computer): Promise<void> {
 	const outputs = await computer.list(OUTPUTS).catch(() => []); // no such folder yet
-	for (const { path } of outputs.slice(0, -20)) await computer.remove(path, { force: true });
+	for (const { path } of outputs.slice(0, -19)) await computer.remove(path, { force: true });
 }
 
 const NO_PROGRAM = /ENOENT: command not found on sidecar path|^\/bin\/sh: 1: .*: not found/; // agentOS says the first, Linux the second

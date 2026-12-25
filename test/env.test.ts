@@ -6,7 +6,7 @@ import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createEnvConformance } from "@earendil-works/pi-durable/testing";
 import { createReadTool, createEditTool, createWriteTool, createBashTool } from "@earendil-works/pi-durable/tools";
 import { HOME, PART } from "../computer/client.ts";
-import { computerEnv, OUTPUTS } from "../env.ts";
+import { computerEnv, OUTPUT_MAX, OUTPUTS } from "../env.ts";
 import { wait, world } from "./kit.ts";
 
 const onLinux = Boolean(process.env.COMPUTER_IMAGE);
@@ -81,17 +81,28 @@ test("spill includes raw prefix and partial line, callbacks and cleanup", () => 
 	assert.equal(errorCode(await running), "aborted");
 }));
 
-test("long output is saved in few calls, in a place that is kept", () => withEnv(async env => {
+test("the start of long output is saved, in a place that is kept", () => withEnv(async env => {
 	for (let n = 10; n < 35; n++) await computer.write(`${OUTPUTS}/${n}.log`, Buffer.from("old"));
-	let appends = 0, seen = "";
-	const counted = { ...computer, append: (...args: Parameters<typeof computer.append>) => (appends++, computer.append(...args)) };
-	const result = getOrThrow(await computerEnv(counted, env).exec("for n in $(seq 200); do echo line $n; done; head -c 1500000 /dev/zero | tr '\\0' z", {
+	let seen = "";
+	const { exitCode, spillPath } = getOrThrow(await env.exec(`head -c ${OUTPUT_MAX + 9} /dev/zero | tr '\\0' z; echo; exit 3`, {
 		spill: { afterBytes: 50_000, afterLines: 10 }, onOutput: text => seen += text,
 	}, ctx));
-	assert.equal(getOrThrow(await env.readTextFile(result.spillPath!, ctx)), seen);
-	assert.ok(appends <= 3, `${appends} calls`);
+	assert.equal(exitCode, 3);
+	assert.equal(seen, "z".repeat(OUTPUT_MAX + 9) + "\n");
+	assert.equal(getOrThrow(await env.readTextFile(spillPath!, ctx)), "z".repeat(OUTPUT_MAX) + "\n[Only the first 4 MB of the output are kept here]\n");
 	const kept = (await computer.list(OUTPUTS)).map(({ path }) => path);
-	assert.ok(kept.includes(result.spillPath!) && kept.length === 21, "old ones go");
+	assert.ok(kept.includes(spillPath!) && kept.length === 20, "old ones go");
+}));
+
+test("how a command ended is told, whether its output could be saved or not", () => withEnv(async env => {
+	const spill = { afterBytes: 2, afterLines: 5 };
+	const unsaved = { ...computer, write: () => Promise.reject(Error("not saved")) };
+	assert.deepEqual(getOrThrow(await computerEnv(unsaved, env).exec("echo long; exit 3", { spill }, ctx)), { exitCode: 3 });
+	const lost = computerEnv({ ...computer, run: async ({ onOutput }) => { await onOutput("stdout", Buffer.from("long")); throw Error("lost"); } }, env);
+	const result = await lost.exec("sleep 5", { spill }, ctx);
+	assert.ok(!result.ok);
+	assert.equal(result.error.message, "lost");
+	assert.equal(getOrThrow(await env.readTextFile(result.error.spillPath!, ctx)), "long");
 }));
 
 test("the time limit counts from the start of the program", () => withEnv(async env => {
@@ -112,6 +123,24 @@ test("a big write keeps the file's rights, and a link to it", () => withEnv(asyn
 	getOrThrow(await env.exec("stat -c %a%s there/program; readlink link; ls there", { onOutput: text => seen += text }, ctx));
 	assert.equal(seen, `751${PART + 1}\nthere/program\nprogram\n`);
 	assert.equal(errorCode(await env.writeFile("there", Buffer.alloc(PART + 1), ctx)), "is_directory");
+}));
+
+test("Pi's tools change the file behind a link, and a link to nothing is an error or makes the file", () => withEnv(async env => {
+	getOrThrow(await env.exec("mkdir there; echo old > there/file; ln -s there/file link; ln -s $PWD/link again; ln -s there/none nothing", undefined, ctx));
+	const api = { env } as never;
+	await createEditTool().execute({ path: "link", edits: [{ oldText: "old", newText: "new" }] }, api, ctx);
+	assert.equal(getOrThrow(await env.readTextFile("there/file", ctx)), "new\n");
+	await createWriteTool().execute({ path: "again", content: "newer" }, api, ctx);
+	getOrThrow(await env.appendFile("again", " still", ctx));
+	assert.equal(getOrThrow(await env.readTextFile("there/file", ctx)), "newer still");
+
+	for (const size of [1, PART + 1]) {
+		const written = await env.writeFile("nothing", Buffer.alloc(size), ctx);
+		if (written.ok) assert.equal(getOrThrow(await env.fileInfo("there/none", ctx)).size, size);
+		else assert.equal(written.error.code, "not_found");
+		assert.equal(getOrThrow(await env.fileInfo("nothing", ctx)).kind, "symlink");
+		getOrThrow(await env.remove("there/none", { force: true }, ctx));
+	}
 }));
 
 test("abort retains the spill and stops the running command", () => withEnv(async env => {

@@ -70,7 +70,8 @@ export function openComputer(send: Send) {
 		/** Makes missing parent folders. A big file is sent under another name first, so the old one is replaced whole or not at all. */
 		async write(path: string, data: Uint8Array, signal?: AbortSignal): Promise<void> {
 			if (data.length <= PART) return ask("write", { path }, signal, data);
-			const target = await computer.realpath(path, signal).catch(() => path); // a link stays a link; a new file has no real path yet
+			const isLink = await computer.stat(path, false, signal).then(({ kind }) => kind === "symlink", () => false); // or a new file
+			const target = isLink ? await computer.realpath(path, signal) : path; // a link stays a link
 			const unfinished = `${target}.${crypto.randomUUID()}.part`;
 			try {
 				await computer.append(unfinished, data, signal);

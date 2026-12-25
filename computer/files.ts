@@ -32,19 +32,21 @@ export const reads: Record<string, FileCall> = {
 };
 
 export const changes: Record<string, FileCall> = {
-	async write({ fs }, { path }, data) {
-		await fs.mkdir(posix.dirname(path));
-		await fs.writeFile(path, data);
+	async write(machine, { path }, data) {
+		const file = await behindLink(machine, path);
+		await machine.fs.mkdir(posix.dirname(file));
+		await machine.fs.writeFile(file, data);
 	},
 
 	async append(machine, { path }, data) {
-		const old = await look(machine, path, true);
-		if (!old) return changes.write!(machine, { path }, data);
-		if (Number(old.size) + data.length <= 8 * MB) return machine.fs.pwrite(path, Number(old.size), data);
+		const file = await behindLink(machine, path);
+		const old = await look(machine, file, true);
+		if (!old) return changes.write!(machine, { path: file }, data);
+		if (Number(old.size) + data.length <= 8 * MB) return machine.fs.pwrite(file, Number(old.size), data);
 		// `pwrite` sends the whole file back and forth, and agentOS takes at most 12 MB in one call.
 		const piece = `/tmp/${crypto.randomUUID()}`;
 		await machine.fs.writeFile(piece, data);
-		const { exitCode, stderr } = await machine.vm.process.execFile("sh", ["-c", 'cat "$1" >> "$2"; code=$?; rm "$1"; exit $code', "sh", piece, path], { output: { capture: "all" } });
+		const { exitCode, stderr } = await machine.vm.process.execFile("sh", ["-c", 'cat "$1" >> "$2"; code=$?; rm "$1"; exit $code', "sh", piece, file], { output: { capture: "all" } });
 		if (exitCode !== 0) throw new Error(`Not written: ${stderr}`);
 	},
 
@@ -97,6 +99,12 @@ async function look({ fs }: AgentOsFiles, path: string, follow: boolean): Promis
 	} catch (error) {
 		if (asComputerError(error).code !== "not_found") throw error;
 	}
+}
+
+/** On this kind of disk, agentOS says that it wrote through a link, but the file stays as it was. So we write to the file itself. */
+async function behindLink(machine: AgentOsFiles, path: string): Promise<string> {
+	const there = await look(machine, path, false);
+	return there?.isSymbolicLink ? ((await reads.realpath!(machine, { path }, new Uint8Array())) as string) : path;
 }
 
 function entry(path: string, found: any): Entry {

@@ -47,14 +47,12 @@ It is still a Rivet actor. The actor starts the container when it wakes and stop
 
 What is different:
 
-- **Docker keeps the files, not the actor.** If somebody deletes the container, they are gone. All of the container is kept, not only the home folder.
+- **Docker keeps the files, not the actor**: the whole container, not only the home folder. If somebody deletes the container, they are gone.
 - **A container is a weaker wall than agentOS, so use it only for code you trust.** At every wake the actor blocks IPv6, private networks and the addresses this machine has at that moment. The internet and DNS stay open. The rules come a moment after the container starts, so they are a precaution, not a guarantee.
 - Commands run as a normal user who can't become root, with at most 4 GiB of memory. CPU and disk are not limited.
-- A program started with `&` goes on after its command, until the computer sleeps. Taking the computer away from the chat doesn't stop it.
-- The provider gives a program's output and errors as one stream, and holds all of it in memory until the program ends. A command with more than 512 MB of output fails.
-- A file call ends after 50 seconds, for example reading a named pipe.
-- If Rivet crashes, the container goes on until the computer is used again. Then it starts anew, and old programs have ended.
-- Removal needs Docker running; if it fails, Roam tries again. `docker ps -a` shows the containers as `rivet-sandbox-…`.
+- A program started with `&` goes on until the computer sleeps, even if the computer is taken away from the chat. After a crash of Rivet it goes on until the computer is used again.
+- The provider mixes a program's output and errors, and holds them in memory: a command with more than 512 MB fails. A file call ends after 50 seconds, for example reading a named pipe.
+- Deleting a computer needs Docker running; if it fails, Roam tries again. `docker ps -a` shows the containers as `rivet-sandbox-…`.
 - Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
 
 **Why not agentOS with [a sandbox attached](https://rivet.dev/agentos/docs/sandboxes)?** By default that sandbox is deleted when agentOS stops, so its files would be gone after every sleep. And the agent would have to know that some commands need `agentos-sandbox run-command` in front.
@@ -96,7 +94,7 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 | A command while it sleeps, with waking up | 0.5 to 1.4 s |
 | After `kill -9` of Rivet, until the files can be read | 13 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
-- **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. The full text of long output is in `~/.pi/output`, for about the last 20 commands that had it.
+- **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Of long output, the first 4 MB are kept in `~/.pi/output`, for the last 20 commands that had it. That is up to 80 MB of the computer's 1 GB.
 - **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.
 - **A crash can lose the command that was running.** The actor rejects duplicate command IDs for an hour. It saves files before reporting success.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
@@ -107,6 +105,7 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 - It needs 4 GiB of free disk space to start. A computer holds at most 1 GB, and Rivet's own data can take 2.5 times the size of the files.
 - Many files make it slower: with 600 MB, waking took 26 s. Writing that much in one command can overload Rivet; then the chat is told that the files were not saved.
 - Not working: programs made for Linux, terminals in the page, web servers and MCP servers on the computer, programs with native parts (Vite, esbuild), `npm init`, and `npx <tool>` for a tool installed in the folder (use `node node_modules/<tool>/…`).
+- A Node program that writes a whole file through a symbolic link (`fs.writeFileSync`) changes nothing in the home folder and gets no error. This is a bug of agentOS. Pi's own tools write to the file behind the link.
 - It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
 
 ## Tests
@@ -123,8 +122,8 @@ The demo:
 
 ```sh
 npm run demo:roam      # starts a Pi Roam for the demo; sign in to a model there and make a computer
-node demo/record.ts my-take "Try out …" "…"   # records a chat there; still.ts takes a sharp picture of one answer
-node demo/roam.ts remove   # deletes that Pi Roam, with its sign-in
+node demo/record.ts my-take "Try out …" "…"   # records a chat there with GPT-6.3 Astra, or MODEL=<name>; still.ts takes a sharp picture of one answer
+node demo/roam.ts remove   # deletes that Pi Roam, with its sign-in; containers of Linux computers stay in Docker
 COMPUTER_IMAGE=rivet-computer-linux node demo/rehearse.ts    # tries the recorder with a scripted model
 COMPUTER_IMAGE=rivet-computer-linux node demo/try-blood.ts   # scripted Blood run, without a model
 npm run demo           # makes demo/demo.mp4 from its recording, which is too big for git (1.3 GB in demo/takes/bald)
