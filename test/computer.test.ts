@@ -1,11 +1,15 @@
 // The real thing: Rivet, agentOS and one or more computers. Run one part:
 //   node --test --test-name-pattern=sleep test/computer.test.ts
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Computer, HOME, PART } from "../computer/client.ts";
+import { startAgentOs } from "../computer/machine.ts";
 import { run, until, wait, world } from "./kit.ts";
 
 type World = Awaited<ReturnType<typeof world>>;
@@ -143,6 +147,18 @@ part("saving", 5000, async (w) => { // programs must be able to write while thei
 	assert.equal((await writer).stdout, "0 of many\n");
 	await w.asleep("saving");
 	for (let n = 0; n < count; n++) assert.equal(Buffer.compare(await c.read(`${HOME}/kept${n}`), kept(n)), 0, `file ${n} of ${count}`);
+});
+
+test("a start that fails leaves nothing", async () => {
+	const awake = process.env.COMPUTERS_AWAKE = mkdtempSync(join(tmpdir(), "rivet-computer-"));
+	const index = new DatabaseSync(":memory:");
+	index.exec("CREATE TABLE agentos_fs_chunks (block_key TEXT)"); // agentOS starts, but can't use this index
+	const hex = Buffer.from(index.serialize()).toString("hex");
+	const db = { execute: async (sql: string) => sql.includes("hex") ? [{ hex }] : sql.includes("FROM disk") ? [{ pieces: '["index"]' }] : [] };
+	await assert.rejects(startAgentOs(db as any));
+	assert.deepEqual(readdirSync(awake), []);
+	assert.throws(() => execFileSync("pgrep", ["-P", String(process.pid)]), "no process is left");
+	rmSync(awake, { recursive: true });
 });
 
 part("apart", 5000, async (w) => {

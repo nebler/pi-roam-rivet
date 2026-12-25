@@ -57,6 +57,8 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	const awake = process.env.COMPUTERS_AWAKE!; // host.ts sets and empties it
 	mkdirSync(awake, { recursive: true });
 	const folder = mkdtempSync(join(awake, "computer-"));
+	await using started = new AsyncDisposableStack(); // undone in reverse if the start fails, else by stop()
+	started.defer(() => rmSync(folder, { recursive: true, force: true }));
 
 	// agentOS gathers writes before its index has them. Making a link makes it finish those first. (Making a folder does
 	// too, but its row stays in the index for ever.)
@@ -66,7 +68,9 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		await fs.removeFile(link);
 	};
 	const disk = await openDisk(db, folder, flush);
+	started.defer(disk.close);
 	const sidecar = await AgentOs.createSidecar(); // agentOS's own process, one for each computer
+	started.defer(() => sidecar.dispose()); // ends its computer too
 	const vm = await inTempFolder(folder, () => AgentOs.create({
 		sidecar: { kind: "explicit", handle: sidecar },
 		mounts: [{
@@ -91,6 +95,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	const inTurn = oneByOne(); // our own changes and the saves, so that no save sees half a change
 	const save = () => inTurn(() => disk.save());
 	let stopping = false;
+	const running = started.move();
 
 	return {
 		async call(op, args, data) {
@@ -129,10 +134,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 			try {
 				await save();
 			} finally {
-				disk.close();
-				await vm.dispose();
-				await sidecar.dispose();
-				rmSync(folder, { recursive: true, force: true });
+				await running.disposeAsync();
 			}
 		},
 	};
