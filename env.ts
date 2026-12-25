@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ExecutionEnv, err, ExecutionError, FileError, LineScanner, ok, type Result, type ShellExecOptions, type ShellExecResult, StreamDecoder, toError } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/pi-roam/v1";
-import { type Computer, ComputerError, HOME } from "./computer/client.ts";
+import { type Computer, ComputerError, HOME, PART } from "./computer/client.ts";
 
 /** Where Roam puts files that people attach. */
 export const UPLOADS = `${HOME}/.pi/uploads`;
@@ -82,7 +82,7 @@ export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: 
 			return path;
 		}),
 
-		// Pi reads big files and folders bit by bit through these. A computer gives them whole, once.
+		// Pi reads big files and folders bit by bit through these. A computer gives a folder whole, once.
 		openDirReader: (path, ctx) => at(path, ctx, async (full, signal) => {
 			await folder(full, signal);
 			const reader = closable(async (signal) => ({ entries: await computer.list(full, signal), at: 0 }));
@@ -101,17 +101,23 @@ export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: 
 			const info = await computer.stat(full, !options?.noFollow, signal);
 			if (info.kind === "directory") throw new ComputerError("is_directory", `Is a folder: ${full}`);
 			valid(info.kind === "file");
-			const data = await computer.read(full, signal);
-			const reader = closable(async () => data);
+			// A small file is read at once, and stays as it was. Of a big one, many only want the size, so it is read part by
+			// part; Pi's read tool asks for `info` before and after, to see whether it changed.
+			const small = info.size <= PART ? await computer.read(full, signal) : undefined;
+			const reader = closable(async () => small);
 			return {
-				info: (ctx) => at(full, ctx, async () => ({ ...info, size: (await reader.get()).length })),
-				read: (offset, length, ctx) => at(full, ctx, async () => {
-					valid(isCount(offset) && isCount(length));
-					return Uint8Array.from((await reader.get()).subarray(offset, offset + length));
+				info: (ctx) => at(full, ctx, async (_, signal) => {
+					const data = await reader.get();
+					return data ? { ...info, size: data.length } : computer.stat(full, true, signal);
 				}),
-				scanLines: ({ startLine, endLine }, ctx) => at(full, ctx, async () => {
+				read: (offset, length, ctx) => at(full, ctx, async (_, signal) => {
+					valid(isCount(offset) && isCount(length));
+					const data = await reader.get();
+					return Uint8Array.from(data ? data.subarray(offset, offset + length) : await computer.readPart(full, offset, length, signal));
+				}),
+				scanLines: ({ startLine, endLine }, ctx) => at(full, ctx, async (_, signal) => {
 					const scanner = new LineScanner(startLine, endLine);
-					scanner.push(await reader.get());
+					scanner.push((await reader.get()) ?? (await computer.read(full, signal)));
 					return scanner.finish();
 				}),
 				close: reader.close,
@@ -119,9 +125,9 @@ export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: 
 		}),
 		openTextLineReader: (path, ctx) => at(path, ctx, async (full, signal) => {
 			const lines = linesOf(await text(full, signal));
-			const reader = closable(async () => lines);
+			const reader = closable(async () => lines.values());
 			return {
-				readLine: (ctx) => at(full, ctx, async () => (await reader.get()).shift()),
+				readLine: (ctx) => at(full, ctx, async () => (await reader.get()).next().value),
 				close: reader.close,
 			};
 		}),
@@ -150,6 +156,7 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 	if (command.length === 0) return fail("spawn_error", "No command");
 	if (timeout !== undefined && !(timeout > 0 && timeout <= 2_147_483)) return fail("timeout", "Invalid timeout");
 	if (Object.keys(env).some((name) => !/^[^-=\0][^=\0]*$/.test(name))) return fail("spawn_error", "Invalid name of an environment variable");
+	const program = command[0];
 	// agentOS itself still adds HOME, PATH and a few others.
 	if (!inheritEnv) command = ["env", "-i", ...Object.entries(env).map((pair) => pair.join("=")), ...(typeof command === "string" ? ["sh", "-c", command] : command)];
 
@@ -188,7 +195,7 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 	}
 
 	let result: Result<ShellExecResult, ExecutionError>;
-	let noProgram = false;
+	let beginning = ""; // of the output
 	try {
 		signal.throwIfAborted();
 		const exitCode = await computer.run({
@@ -196,7 +203,7 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 			...(inheritEnv && options.env && { env }),
 			onStart,
 			onOutput(stream, data) {
-				if (typeof command !== "string") noProgram ||= NO_PROGRAM.test(Buffer.from(data).toString());
+				if (beginning.length < 200) beginning += Buffer.from(data).toString();
 				if (spill && bytes < OUTPUT_MAX) kept.push(data);
 				bytes += data.length;
 				show(stream, data);
@@ -205,7 +212,8 @@ async function exec(computer: Computer, command: string | readonly string[], cwd
 		show("stdout");
 		show("stderr");
 		signal.throwIfAborted();
-		result = noProgram && exitCode === 127 ? fail("spawn_error", `No such program: ${command[0]}`) : ok({ exitCode });
+		const noProgram = typeof command !== "string" && exitCode === 127 && NO_PROGRAM.test(beginning);
+		result = noProgram ? fail("spawn_error", `No such program: ${program}`) : ok({ exitCode });
 	} catch (error) {
 		if (timedOut) result = fail("timeout", `timeout:${timeout}`);
 		else if (signal.aborted) result = fail("aborted", "aborted");
@@ -224,7 +232,7 @@ async function removeOldOutputs(computer: Computer): Promise<void> {
 	for (const { path } of outputs.slice(0, -19)) await computer.remove(path, { force: true });
 }
 
-const NO_PROGRAM = /ENOENT: command not found on sidecar path|^\/bin\/sh: 1: .*: not found/; // agentOS says the first, Linux the second
+const NO_PROGRAM = /ENOENT: command not found on sidecar path|^\/bin\/sh: 1: .*: not found|^env: .*No such file/; // agentOS, Linux, and `env -i`
 
 const isCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
 

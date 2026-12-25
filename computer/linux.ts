@@ -4,22 +4,29 @@
 import { execFile } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { posix } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
+import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
 import type { SandboxActorContext } from "@rivet-dev/sandbox-adapter";
 import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter/docker";
 import type { RawAccess } from "rivetkit/db";
-import { ComputerError, type Entry, type ErrorCode, HOME } from "./client.ts";
+import { ComputerError, HOME } from "./client.ts";
 import { type Machine, oneByOne } from "./machine.ts";
 import { ALIVE, OUT } from "./wire.ts";
 
 export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, once there is a container
-const FILE_CALL_MS = 50_000; // Rivet itself gives up on a call after 60 seconds, without a reason
+const FILE_CALL_MS = 50_000; // calls wait for each other, so one that hangs must end
 
 export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
-	const provider = dockerProvider({ image: process.env.COMPUTER_IMAGE!, cwd: HOME }); // the image is only for a new container
+	await docker("ps").catch(() => { throw new ComputerError("unknown", "Docker isn't running on the device that runs Pi Roam"); });
+	const image = process.env.COMPUTER_IMAGE!; // only for a new container
+	const provider = dockerProvider({ image, cwd: HOME });
 	const [row] = await c.db.execute<{ id: string }>("SELECT id FROM container");
 	if (row) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
-	else await deleteContainers(c.actorId); // one from a start that crashed
+	else {
+		await deleteContainers(c.actorId); // one from a start that crashed
+		await findImage(image);
+	}
 	const id = row?.id ?? (await provider.create(c));
 	const sandbox = await provider.connect(c, id);
 	if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
@@ -59,7 +66,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		mkdir: ({ path, recursive }) => sh(`mkdir ${recursive ? "-p" : ""} "$1"`, path),
 		remove: ({ path, recursive, force }) => sh(`rm -d ${recursive ? "-r" : ""} ${force ? "-f" : ""} "$1"`, path),
 		rename: ({ from, to }) => sh('mv -fT "$1" "$2"', from, to),
-		replace: ({ from, to }) => sh('[ ! -e "$2" ] || chmod --reference="$2" "$1"; mv -fT "$1" "$2"', from, to),
+		replace: ({ from, to }) => sh(`${NO_PIPE}; if [ -e "$1" ]; then [ -w "$1" ] || { echo "Permission denied: $1" >&2; exit 1; }; chmod --reference="$1" "$2"; fi; mv -fT "$2" "$1"`, to, from),
 	};
 
 	const inTurn = oneByOne();
@@ -82,6 +89,15 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
 
+/** After a while without work, Docker Desktop denies for some seconds that it has an image. So this asks more than once. */
+async function findImage(image: string): Promise<void> {
+	for (let tries = 1; tries <= 10; tries++) {
+		if (await docker("image", "inspect", image).then(() => true, () => false)) return;
+		await setTimeout(1000);
+	}
+	throw new ComputerError("unknown", `Docker has no image called ${image}`);
+}
+
 /** Finds them by a label of Rivet's provider, because after a crash we may not know the container's id. */
 export async function deleteContainers(actorId: string): Promise<void> {
 	const found = await docker("ps", "--all", "--quiet", "--filter", `label=dev.rivet.sandbox-adapter.actor-id=${actorId}`);
@@ -95,6 +111,7 @@ async function fence(id: string): Promise<void> {
 	await docker("update", "--memory", "4g", "--memory-swap", "4g", "--pids-limit", "2000", container);
 	const here = Object.values(networkInterfaces()).flat().filter((at) => at?.family === "IPv4").map((at) => at!.address);
 	await docker("exec", "--privileged", "--user", "root", container, "sh", "-ec", `
+		rm -rf /tmp/.rivet-exec # the provider's list of running programs, which a program could have broken
 		iptables -P OUTPUT DROP
 		ip6tables -P OUTPUT DROP
 		iptables -A OUTPUT -o lo -j ACCEPT
@@ -111,8 +128,8 @@ const NO_PIPE = '[ ! -p "$1" ] || { echo "A named pipe can only be used by a com
 
 const PRINT = String.raw`-printf '%y\0%s\0%T@\0%p\0'`;
 
-function entries(printed: string): Entry[] {
-	const found: Entry[] = [], words = printed.split("\0");
+function entries(printed: string): FileInfo[] {
+	const found: FileInfo[] = [], words = printed.split("\0");
 	for (let at = 0; at + 4 < words.length; at += 4) {
 		const [type, size, seconds, path] = words.slice(at, at + 4) as [string, string, string, string];
 		const kind = type === "d" ? "directory" : type === "l" ? "symlink" : "file";
@@ -121,11 +138,11 @@ function entries(printed: string): Entry[] {
 	return found.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
-const ERRORS: [RegExp, ErrorCode][] = [
+const ERRORS: [RegExp, FileErrorCode][] = [
 	[/No such file or directory/, "not_found"],
 	[/Not a directory/, "not_directory"],
 	[/Is a directory|cannot overwrite directory/, "is_directory"],
 	[/Permission denied|not permitted/, "permission_denied"],
 	[/File exists|not empty|Too many levels/, "invalid"],
 ];
-const codeOf = (message: string): ErrorCode => ERRORS.find(([words]) => words.test(message))?.[1] ?? "unknown";
+const codeOf = (message: string): FileErrorCode => ERRORS.find(([words]) => words.test(message))?.[1] ?? "unknown";

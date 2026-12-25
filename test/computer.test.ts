@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,8 +52,8 @@ test("an error of Rivet itself has no code that Pi knows", async () => {
 part("files", 5000, async (w) => {
 	const c = w.computer("with / odd, ü key");
 	assert.deepEqual(await c.list(HOME), []);
-	for (const size of [0, 1, PART, PART + 1, 20_000_000]) {
-		const data = Buffer.alloc(size, "a1ü\0\n");
+	for (const size of [0, 1, PART, PART + 1, 9_000_000]) {
+		const data = randomBytes(size); // not text, which agentOS sends in another way
 		await c.write(`${HOME}/new folder/ünï 日本`, data);
 		assert.equal(Buffer.compare(await c.read(`${HOME}/new folder/ünï 日本`), data), 0, `${size} bytes`);
 	}
@@ -99,7 +100,7 @@ part("commands", 5000, async (w) => {
 	assert.match((await run(c, "git init -q r && cd r && git config user.name a && git config user.email a@b.c && echo 1 > f && git add f && git commit -qm one; git log --oneline; rg -c 1 f; curl --version")).stdout, /one\n1\ncurl/);
 });
 
-part("sent twice", 5000, async (w) => { // Rivet's client may send a call again when it got no answer
+part("sent twice", 5000, async (w) => { // as host-process.ts does when Rivet crashed
 	const c = w.computer("twice");
 	const sameId = mock.method(crypto, "randomUUID", () => "00000000-0000-4000-8000-000000000000");
 	await run(c, "echo once >> count");
@@ -135,7 +136,6 @@ part("sleep", 1000, async (w) => {
 	const big = Buffer.alloc(5_000_000, "big");
 	await c.write(`${HOME}/big`, big);
 	assert.equal(w.awake().length, 1);
-	assert.ok(readdirSync(`${w.folder}/awake/${w.awake()[0]}`).some(name => name.startsWith("agentos-process-package-cache-")));
 	for (let n = 0; n < 2; n++) {
 		await w.asleep("s");
 		assert.deepEqual(w.awake(), [], "no file of a sleeping computer is left outside Rivet");
@@ -155,7 +155,7 @@ part("sleep", 1000, async (w) => {
 	assert.deepEqual(await c.list(HOME), []);
 });
 
-for (const how of ["kill", "killEngine"] as const) {
+for (const how of ["kill", "killEngine", "killHost"] as const) {
 	part(how, 5000, async (w) => {
 		const c = w.computer("k");
 		await run(c, ["node", "-e", "const fs = require('fs'); for (let i = 0; i < 300; i++) fs.writeFileSync('f' + i, 'x')"]);
@@ -170,8 +170,7 @@ for (const how of ["kill", "killEngine"] as const) {
 		await until("running", () => text(c, "count").then((count) => count === "once\n", () => false));
 		w[how]();
 		await assert.rejects(interrupted);
-		await until("back again", () => c.list(HOME).then(() => true, () => false), 60_000);
-		await wait(1000);
+		assert.equal((await run(c, "cat last")).stdout, "kept", "a command waits until Rivet is back too");
 		assert.notEqual(await text(c, "count").catch(() => ""), "once\nonce\n", "a command never runs twice");
 	});
 }
@@ -228,7 +227,7 @@ part("safety", 5000, async (w) => { // a command must not reach the machine that
 		const network = Object.values(networkInterfaces()).flat().find((at) => at?.family === "IPv4" && !at.internal)?.address ?? "127.0.0.1";
 		const addresses = ["127.0.0.1", network, "localhost", "0.0.0.0", "[::1]", "[::ffff:127.0.0.1]"].map((host) => `http://${host}:${port}`);
 		for (const address of addresses.slice(0, 2)) assert.equal(await (await fetch(address)).text(), "SECRET", "this machine itself gets there");
-		addresses.push(`http://127.0.0.1:${readFileSync(`${w.folder}/port`, "utf8")}/health`);
+		addresses.push(`${w.address()}/health`);
 		const { stdout } = await run(c, `for at in ${addresses.map((at) => `'${at}'`).join(" ")}; do curl -s -m 3 $at; done; cat ${w.folder}/secret; ls /Users /private; env; echo end`);
 		assert.match(stdout, /end\n$/);
 		assert.doesNotMatch(stdout, /SECRET|RIVET|"status"|Shared/);

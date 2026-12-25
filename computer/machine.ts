@@ -19,7 +19,9 @@ export type Machine = {
 	call(op: string, args: any, data: Uint8Array): Promise<unknown>;
 	/** Runs a program to its end and gives its exit code. `tell` gets ALIVE when it starts and then its output, `signal` stops it. */
 	run(program: Program, signal: AbortSignal, tell: (kind: number, data?: Uint8Array) => void): Promise<number>;
+	/** Keeps the files. */
 	save(): Promise<void>;
+	/** Ends everything on it. What isn't saved is lost. */
 	stop(): Promise<void>;
 };
 
@@ -34,22 +36,6 @@ export function oneByOne() {
 		last = result.catch(() => {});
 		return result;
 	};
-}
-
-// agentOS leaves 35 MB in the temporary folder at every start. So it gets one that we delete at sleep.
-// TMPDIR counts for the whole process, so computers start one after another.
-const starting = oneByOne();
-function inTempFolder<T>(folder: string, start: () => Promise<T>) {
-	return starting(async () => {
-		const previous = process.env.TMPDIR;
-		process.env.TMPDIR = folder;
-		try {
-			return await start();
-		} finally {
-			if (previous === undefined) delete process.env.TMPDIR;
-			else process.env.TMPDIR = previous;
-		}
-	});
 }
 
 export async function startAgentOs(db: RawAccess): Promise<Machine> {
@@ -70,7 +56,11 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	started.defer(disk.close);
 	const sidecar = await AgentOs.createSidecar(); // agentOS's own process, one for each computer
 	started.defer(() => sidecar.dispose()); // ends its computer too
-	const vm = await inTempFolder(folder, () => AgentOs.create({
+	const tools = await toolFiles().catch((error) => {
+		console.error("computer: git, curl and ripgrep are missing:", error);
+		return [];
+	});
+	const vm = await AgentOs.create({
 		sidecar: { kind: "explicit", handle: sidecar },
 		mounts: [{
 			path: HOME,
@@ -81,15 +71,11 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		}],
 		limits: { resources: { maxFilesystemBytes: 2 ** 30, maxInodeCount: 200_000, maxReaddirEntries: 100_000, maxBlockingReadMs: 86_400_000 } },
 		permissions: { network: "allow" }, // the internet; the host's own localhost stays closed
-	}));
+		software: tools.map((packagePath) => ({ packagePath })),
+	});
 	// Private to agentOS: its public file calls have no lstat, pwrite, truncate or readlink.
 	const fs = (vm as any)._vfs();
 	if (disk.isNew) await fs.chown(HOME, USER, USER);
-
-	const tools = installTools().catch((error) => console.error("computer: git, curl and ripgrep are missing:", error));
-	async function installTools() {
-		for (const path of await toolFiles()) await vm.software.install({ type: "path", path });
-	}
 
 	const inTurn = oneByOne(); // our own changes and the saves, so that no save sees half a change
 	const save = () => disk.save().catch((error) => {
@@ -111,32 +97,28 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 			});
 		},
 		async run({ command, cwd, env }, signal, tell) {
-			await tools;
 			tell(ALIVE);
 			const [program, ...args] = typeof command === "string" ? ["sh", "-c", command] : command;
 			const { pid } = await vm.process.spawn(program!, args, {
 				cwd,
 				...(env && { env }),
+				streamStdin: false, // a program that reads finds the end
 				onStdout: (data: Uint8Array) => tell(OUT, data),
 				onStderr: (data: Uint8Array) => tell(ERR, data),
 			});
 			const stop = () => void vm.process.kill(pid).catch(() => {}); // it may have just ended
 			if (signal.aborted) stop();
 			signal.addEventListener("abort", stop, { once: true });
-			await vm.process.closeStdin(pid).catch(() => {}); // the same
 			return vm.process.wait(pid).then(
 				({ exitCode, exitSignal }) => exitCode ?? 128 + (exitSignal ?? 0),
-				(error) => { tell(ERR, Buffer.from(`${asComputerError(error).message}\n`)); return 127; }, // no such program
+				(error) => {
+					if (asComputerError(error).code !== "not_found") throw error;
+					tell(ERR, Buffer.from(`${asComputerError(error).message}\n`)); // no such program
+					return 127;
+				},
 			);
 		},
 		save: () => inTurn(save),
-		async stop() {
-			await tools;
-			try {
-				await inTurn(save);
-			} finally {
-				await running.disposeAsync();
-			}
-		},
+		stop: () => running.disposeAsync(),
 	};
 }

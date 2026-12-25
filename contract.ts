@@ -25,8 +25,8 @@ export const Relay = rivetComputerPlugin.remote("relay", {
 	hostAddress: () => Server(),
 	admission: obj({}),
 	methods: {
-		/** The answer's whole body, or for a command or a big answer the name of its stream. */
-		call: method(obj({ op: str(), body: bytes({ max: PART + 64 * 1024 }) }), obj({ ok: bool(), body: opt(bytes()), stream: opt(str()) })),
+		/** The answer's whole body. For a command or a big answer there is none: it comes as the stream of that name. */
+		call: method(obj({ op: str(), body: bytes({ max: PART + 64 * 1024 }), stream: str() }), obj({ ok: bool(), body: opt(bytes()) })),
 		/** The stream's next bytes, or nothing at its end. */
 		next: method(Stream, obj({ chunk: opt(bytes()) })),
 		stop: method(Stream),

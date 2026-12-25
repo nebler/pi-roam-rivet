@@ -32,7 +32,7 @@ Then, in Pi Roam:
 2. In a new chat, choose *without a project* → *Choose a folder* → *Rivet computer*.
 3. Ask for something. The line below the chat says whether the computer is awake.
 
-The plugin starts Rivet itself when a computer is first needed. The first start downloads agentOS tools into `~/.cache/agentos`.
+The plugin starts Rivet itself when a computer is first needed. The first start downloads about 200 MB: agentOS, and its tools into `~/.cache/agentos`.
 
 ## A Linux computer
 
@@ -50,8 +50,8 @@ What is different:
 - **Docker keeps the files, not the actor**: the whole container, not only the home folder. If somebody deletes the container, they are gone.
 - **A container is a weaker wall than agentOS, so use it only for code you trust.** At every wake the actor blocks IPv6, private networks and the addresses this machine has at that moment. The internet and DNS stay open. The rules come a moment after the container starts, so they are a precaution, not a guarantee.
 - Commands run as a normal user who can't become root, with at most 4 GiB of memory. CPU and disk are not limited.
-- A program started with `&` goes on until the computer sleeps, even if the computer is taken away from the chat. After a crash of Rivet it goes on until the computer is used again.
-- The provider mixes a program's output and errors, and holds them in memory: a command with more than 512 MB fails. A file call ends after 50 seconds. Named pipes work only in commands. If a start takes longer than a minute, a call says "Action timed out"; try again.
+- A program started with `&` goes on until the computer sleeps, even if the computer is taken away from the chat. After a crash of Rivet it goes on until the computer is used again. A program can also make itself unstoppable until then: the provider notes what runs in a place that programs can change.
+- The provider mixes a program's output and errors, and holds them in memory: a command with more than 512 MB fails. A file call ends after 50 seconds. Named pipes work only in commands.
 - Deleting a computer needs Docker running; if it fails, Roam tries again. `docker ps -a` shows the containers as `rivet-sandbox-…`.
 - Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
 
@@ -89,16 +89,18 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 
 | | |
 | --- | --- |
-| First command on a new computer, with Rivet's start | 6.7 s |
+| First command on a new computer, with Rivet's start | 7 to 8 s |
 | A command while it is awake | 0.06 s |
-| A command while it sleeps, with waking up | 0.5 to 1.4 s |
-| After `kill -9` of Rivet, until the files can be read | 13 to 30 s, mostly Rivet's wait before it gives up on the old process |
+| A command while it sleeps, with waking up | 0.5 to 0.6 s |
+| Writing a file of 6 MB | 1 s |
+| After `kill -9` of Rivet, until it works again | 6 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
 - **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Of long output, the first 4 MB are kept in `~/.pi/output`, for the last 20 commands that had it. That is up to 80 MB of the computer's 1 GB.
 - **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.
-- **A crash can lose the command that was running.** The actor rejects duplicate command IDs for an hour. It saves files before reporting success.
+- **A crash can lose the command that was running.** The chat is told, and the command is not run a second time. Calls that come right after the crash wait up to a minute for Rivet. A command's success is told only when its files are saved.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
 - **Everyone who may use a computer shares its files.**
+- **Deleting a computer deletes its actor.** Traces of its files can stay in Rivet's storage for a while, until Rivet cleans up.
 
 ## agentOS limits
 
@@ -106,7 +108,8 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 - Many files make it slower: with 600 MB, waking took 26 s. Writing that much in one command can overload Rivet; then the chat is told that the files were not saved.
 - Not working: programs made for Linux, terminals in the page, web servers and MCP servers on the computer, programs with native parts (Vite, esbuild), `npm init`, and `npx <tool>` for a tool installed in the folder (use `node node_modules/<tool>/…`).
 - A Node program that writes a whole file through a symbolic link (`fs.writeFileSync`) changes nothing in the home folder and gets no error. This is a bug of agentOS. Pi's own tools write to the file behind the link.
-- It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
+- It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, `_sidecarClient.pwrite` in `computer/files.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
+- On macOS, Rivet's engine goes on if its host is killed. `computer/host.ts` looks for it with `ps` and ends it at the next start.
 
 ## Tests
 

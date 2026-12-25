@@ -12,7 +12,7 @@ import { HOME, openComputer } from "../computer/client.ts";
 import { Relay, RivetComputer } from "../contract.ts";
 import { copyPlugin } from "../demo/stage.ts";
 import { useRelay } from "../relay.ts";
-import { run, until, wait } from "./kit.ts";
+import { addressOf, run, until, wait } from "./kit.ts";
 
 const folder = realpathSync(mkdtempSync("/tmp/rivet-roam-"));
 copyPlugin(`${folder}/plugin`);
@@ -52,8 +52,8 @@ async function give(chat: SessionId, shown: boolean) {
 
 /** What Rivet itself knows about the computer. */
 async function actors(): Promise<any[]> {
-	const kept = (name: string) => readFileSync(`${folder}/data/rivet.computer/${name}`, "utf8");
-	const response = await fetch(`http://127.0.0.1:${kept("port")}/actors?namespace=default&name=computer&key=${machine}`, { headers: { authorization: `Bearer ${kept("token")}` } });
+	const storage = `${folder}/data/rivet.computer`;
+	const response = await fetch(`${addressOf(storage)}/actors?namespace=default&name=computer&key=${machine}`, { headers: { authorization: `Bearer ${readFileSync(`${storage}/token`, "utf8")}` } });
 	return ((await response.json()) as any).actors.filter((actor: any) => actor.destroy_ts == null);
 }
 
@@ -69,7 +69,7 @@ test("a chat with Work on the computer uses it; others are refused", { timeout: 
 		assert.equal(entries.length, 3000);
 		assert.ok(Buffer.byteLength(JSON.stringify(entries)) > 1024 ** 2, "an answer bigger than one message");
 		await assert.rejects(computer.read(`${HOME}/none`), (error: any) => error.code === "not_found");
-		await (await ctx.get(Relay, { workspace: chat, machine })).call({ op: "../action/delete", body: Buffer.from('{"args":[]}') }, ctx);
+		await (await ctx.get(Relay, { workspace: chat, machine })).call({ op: "../action/delete", body: Buffer.from('{"args":[]}'), stream: "none" }, ctx);
 		assert.equal((await computer.stat(`${HOME}/file`, true)).size, 3, "a chat can't delete the computer");
 		const stop = new AbortController();
 		const stopped = run(computer, "sleep 3; echo no > stopped", stop.signal);
@@ -83,7 +83,7 @@ test("a chat with Work on the computer uses it; others are refused", { timeout: 
 	await assert.rejects(as(other, other, (computer) => computer.list(HOME)), denied, "a chat it was switched off for");
 	await assert.rejects(as(other, chat, (computer) => computer.list(HOME)), denied, "a chat that names another");
 	const person = await server.client({ ...by } as never, context);
-	await refused(person.root(async (ctx) => (await ctx.get(Relay, { workspace: chat, machine })).call({ op: "list", body: new Uint8Array() }, ctx), context), "forbidden");
+	await refused(person.root(async (ctx) => (await ctx.get(Relay, { workspace: chat, machine })).call({ op: "list", body: new Uint8Array(), stream: "none" }, ctx), context), "forbidden");
 });
 
 test("taking Work away stops what runs", { timeout: 60_000 }, async () => {

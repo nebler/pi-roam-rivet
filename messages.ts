@@ -15,7 +15,7 @@ export const messages = rivetComputerPlugin.messages({
 		unknown: "Rivet doesn't answer",
 		computerIs: (state: string) => `Computer: ${state.toLowerCase()}`,
 		watching: "Looking at this page doesn't wake the computer.",
-		removeHelp: "Removing this computer deletes its files for good.",
+		removeHelp: "Removing this computer deletes its files. You can't get them back.",
 		noWork: "The agent may no longer work on this computer.",
 	},
 });

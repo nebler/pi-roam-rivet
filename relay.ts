@@ -19,7 +19,7 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 
 	return {
 		methods: {
-			async call({ op, body }, context) {
+			async call({ op, body, stream }, context) {
 				const command = new AbortController();
 				return whileWanted(context, command, async () => {
 					const response = await send(op, body, command.signal);
@@ -29,9 +29,8 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 						if (whole.size <= PART) return { ok: response.ok, body: await whole.bytes() };
 						answer = whole.stream(); // for example the list of a very big folder
 					}
-					const stream = crypto.randomUUID();
 					streams.set(stream, { reader: answer.getReader(), command });
-					return { ok: response.ok, stream };
+					return { ok: response.ok };
 				});
 			},
 			async next({ stream }, context) {
@@ -58,14 +57,15 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 export function useRelay(relay: Reference<typeof Relay>, ctx: Ctx<PiRoamPrincipal>): Send {
 	return async (op, body, signal) => {
 		const context = signal ? withAbortSignal(signal, ctx) : ctx;
-		const { ok, body: whole, stream } = await relay.call({ op, body }, context).catch((error) => {
+		const stream = crypto.randomUUID();
+		const stop = () => relay.stop({ stream }, ctx).then(() => {}, () => {});
+		const { ok, body: whole } = await relay.call({ op, body, stream }, context).catch((error) => {
+			void stop(); // the command may have started, and only the answer got lost
 			if (isChordError(error, "forbidden")) throw new ComputerError("permission_denied", "The agent may no longer work on this computer");
 			throw error;
 		});
 		const status = ok ? 200 : 400;
-		if (stream === undefined) return new Response(Buffer.from(whole!), { status });
-
-		const stop = () => relay.stop({ stream }, ctx).then(() => {}, () => {});
+		if (whole) return new Response(Buffer.from(whole), { status });
 		return new Response(new ReadableStream<Uint8Array<ArrayBuffer>>({
 			async pull(output) {
 				try {

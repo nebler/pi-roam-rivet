@@ -34,30 +34,36 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 
 	if (row) {
 		const parts: Buffer[] = [];
-		for (const key of JSON.parse(row.pieces)) parts.push(await load(key));
+		for await (const [, data] of load(JSON.parse(row.pieces))) parts.push(data);
 		writeFileSync(indexFile, Buffer.concat(parts));
 		index = new DatabaseSync(indexFile);
-		for (const key of blocksIn(index)) {
+		for await (const [key, data] of load(blocksIn(index))) {
 			mkdirSync(dirname(blockFile(key)), { recursive: true });
-			writeFileSync(blockFile(key), await load(key));
+			writeFileSync(blockFile(key), data);
 		}
 	}
 
-	async function load(key: string): Promise<Buffer> {
-		// As hex, because Rivet gives a BLOB back as a list of numbers, which is much slower.
-		const [found] = await db.execute<{ hex: string }>("SELECT hex(data) AS hex FROM pieces WHERE key = ?", key);
-		if (!found) throw new Error("The computer's disk is damaged: a piece of it is missing");
-		return Buffer.from(found.hex, "hex");
+	async function* load(keys: string[]): AsyncGenerator<[string, Buffer]> {
+		for (let at = 0; at < keys.length; at += 32) yield* await Promise.all(keys.slice(at, at + 32).map(async (key): Promise<[string, Buffer]> => {
+			// As hex, because Rivet gives a BLOB back as a list of numbers, which is much slower.
+			const [found] = await db.execute<{ hex: string }>("SELECT hex(data) AS hex FROM pieces WHERE key = ?", key);
+			if (!found) throw new Error("The computer's disk is damaged: a piece of it is missing");
+			return [key, Buffer.from(found.hex, "hex")];
+		}));
 	}
 
 	/** Everything changed before this call is kept once it returns. */
 	async function save(): Promise<void> {
 		index ??= new DatabaseSync(indexFile);
 		await flush();
+		let blocks: string[], bytes: Uint8Array;
 		index.exec("BEGIN"); // both reads see the same moment, while programs go on writing
-		const blocks = blocksIn(index);
-		const bytes = index.serialize();
-		index.exec("COMMIT");
+		try {
+			blocks = blocksIn(index);
+			bytes = index.serialize();
+		} finally {
+			index.exec("COMMIT");
+		}
 
 		const wanted = new Map<string, () => Uint8Array>();
 		const pieces: string[] = [];
@@ -70,7 +76,9 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 		for (const key of blocks) wanted.set(key, () => readFileSync(blockFile(key)));
 
 		const missing = [...wanted.keys()].filter((key) => !saved.has(key));
-		while (missing.length > 0) {
+		const unused = [...saved].filter((key) => !wanted.has(key));
+		for (const key of unused) saved.delete(key); // before they are deleted, in case that fails half-way
+		do {
 			const batch: string[] = [];
 			await db.transaction(async (tx) => {
 				for (let size = 0; size < BATCH && missing.length > 0; ) {
@@ -80,16 +88,12 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 					batch.push(key);
 					size += data.length;
 				}
+				if (missing.length > 0) return;
+				await tx.execute("INSERT OR REPLACE INTO disk VALUES (1, ?)", JSON.stringify(pieces));
+				for (const key of unused) await tx.execute("DELETE FROM pieces WHERE key = ?", key);
 			});
 			for (const key of batch) saved.add(key); // only now: a transaction that fails keeps none of them
-		}
-
-		const unused = [...saved].filter((key) => !wanted.has(key));
-		for (const key of unused) saved.delete(key); // before they are deleted, in case that fails half-way
-		await db.transaction(async (tx) => {
-			await tx.execute("INSERT OR REPLACE INTO disk VALUES (1, ?)", JSON.stringify(pieces));
-			for (const key of unused) await tx.execute("DELETE FROM pieces WHERE key = ?", key);
-		});
+		} while (missing.length > 0);
 	}
 
 	return {

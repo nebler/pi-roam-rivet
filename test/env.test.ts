@@ -143,6 +143,17 @@ test("Pi's tools change the file behind a link, and a link to nothing is an erro
 	}
 }));
 
+test("a big file is read part by part, and only when somebody wants it", () => withEnv(async env => {
+	getOrThrow(await env.exec("truncate -s 300M empty", undefined, ctx));
+	const start = Date.now(), reader = getOrThrow(await env.openBinaryReader("empty", undefined, ctx));
+	assert.equal(getOrThrow(await reader.info(ctx)).size, 300 * 1024 ** 2);
+	assert.deepEqual(getOrThrow(await reader.read(200_000_000, 3, ctx)), new Uint8Array(3));
+	assert.ok(Date.now() - start < 5000);
+	await reader.close(ctx);
+	assert.equal(errorCode(await reader.info(ctx)), "invalid");
+	assert.ok((await computer.read("/dev/zero")).length <= PART, "a file without an end");
+}));
+
 test("abort retains the spill and stops the running command", () => withEnv(async env => {
 	const stop = new AbortController();
 	const result = await env.exec("printf abc; sleep 5", {
@@ -166,6 +177,7 @@ test("exec honors inheritEnv and validates cwd and timeout", () => withEnv(async
 	const names = lines.map(line => line.split("=")[0]).filter(name => name !== "TOKEN_FOR_TEST");
 	assert.deepEqual(names.sort(), onLinux ? [] : ["HOME", "LOGNAME", "PATH", "PWD", "SHELL", "TMPDIR", "USER"]);
 	assert.equal(getOrThrow(await env.exec(["sh", "-c", "exit 127"], undefined, ctx)).exitCode, 127);
+	for (const inheritEnv of [true, false]) assert.equal(errorCode(await env.exec(["no-such-program"], { inheritEnv }, ctx)), "spawn_error");
 	assert.equal(errorCode(await env.exec("pwd", { cwd: "missing" }, ctx)), "spawn_error");
 	assert.equal(errorCode(await env.exec("pwd", { timeout: -1 }, ctx)), "timeout");
 }));

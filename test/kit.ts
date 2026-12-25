@@ -1,6 +1,6 @@
 // A Rivet of its own in a temporary folder, started the way the plugin starts it.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Computer, HOME, openComputer } from "../computer/client.ts";
@@ -21,6 +21,9 @@ function pids(pattern: string): string[] {
 	}
 }
 
+/** Where the Rivet with this storage folder listens. Rivet's engine writes it down for itself. */
+export const addressOf = (folder: string): string => JSON.parse(readFileSync(join(folder, "rivet/.rivetkit/var/engine/runtime.json"), "utf8")).endpoint;
+
 export async function world(sleepMs: number) {
 	const folder = mkdtempSync(join(tmpdir(), "rivet-computer-"));
 	process.env.COMPUTER_SLEEP_MS = String(sleepMs);
@@ -30,6 +33,7 @@ export async function world(sleepMs: number) {
 	const engines = () => pids(folder);
 	return {
 		folder,
+		address: () => addressOf(folder),
 		computer: (key: string): Computer => openComputer((...call) => host.sendTo(key)(...call)),
 		state: (key: string) => host.state(key),
 		asleep: (key: string) => until(`${key} asleep`, async () => (await host.state(key)) === "asleep"),
@@ -38,14 +42,17 @@ export async function world(sleepMs: number) {
 		awake: () => readdirSync(join(folder, "awake")),
 		/** Kills Rivet and everything in it at once. The next call starts it again. */
 		kill() {
-			process.kill((host as any).child.pid, "SIGKILL");
+			process.kill(host.child!.pid!, "SIGKILL");
 			for (const pid of engines()) process.kill(Number(pid), "SIGKILL");
 		},
+		killHost: () => process.kill(host.child!.pid!, "SIGKILL"),
 		killEngine: () => engines().forEach((pid) => process.kill(Number(pid), "SIGKILL")),
 		async end() {
-			host.stop();
-			await until("everything stopped", () => engines().length === 0).catch(() => {});
+			await host.stop();
+			const left = engines();
+			for (const pid of left) process.kill(Number(pid), "SIGKILL");
 			rmSync(folder, { recursive: true, force: true });
+			if (left.length > 0) throw new Error("Something of Rivet still ran after its host had stopped");
 		},
 	};
 }

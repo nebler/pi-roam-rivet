@@ -1,8 +1,9 @@
 // One computer is one Rivet actor. It starts agentOS or a Linux container when it wakes, and stops it when it sleeps.
+import type { FileInfo } from "@earendil-works/pi-durable/env";
 import { actor } from "rivetkit";
 import { db, type RawAccess } from "rivetkit/db";
 import { TABLES } from "./disk.ts";
-import { ComputerError, type Entry } from "./client.ts";
+import { ComputerError } from "./client.ts";
 import { CONTAINER_TABLE, deleteContainers, startLinux } from "./linux.ts";
 import { type Machine, type Program, startAgentOs } from "./machine.ts";
 import { ALIVE, EXIT, FAILED, FALLING_ASLEEP, frame, unpack } from "./wire.ts";
@@ -13,6 +14,7 @@ export const computer = actor({
 	options: {
 		sleepTimeout: Number(process.env.COMPUTER_SLEEP_MS ?? 30_000),
 		sleepGracePeriod: 60_000, // saving the files at sleep may take a while
+		actionTimeout: 300_000, // and so may the start; this is how long Rivet waits for an answer
 	},
 	db: db({
 		onMigrate: async (tables) => {
@@ -20,22 +22,39 @@ export const computer = actor({
 			for (const table of [...TABLES, CONTAINER_TABLE]) await tables.execute(table);
 		},
 	}),
-	createVars: (): { machine?: Promise<Machine>; stopping?: true } => ({}),
-	onSleep: stop,
-	onDestroy: stop,
+	createVars: (): { machine?: Promise<Machine>; stopping?: "to sleep" | "for good" } => ({}),
+	async onSleep(c) {
+		c.vars.stopping = "to sleep";
+		const machine = await c.vars.machine?.catch(() => {});
+		try {
+			await machine?.save();
+		} finally {
+			await machine?.stop();
+		}
+	},
+	async onDestroy(c) {
+		await (await c.vars.machine?.catch(() => {}))?.stop();
+	},
 	actions: {
 		/** Not in `onDestroy`: Rivet deletes the actor even if that fails, and then Roam would not try again. */
 		async delete(c) {
-			await c.vars.machine?.catch(() => {}); // a start may still make a container
-			if (await isLinux(c.db)) await deleteContainers(c.actorId);
+			c.vars.stopping = "for good";
+			try {
+				await c.vars.machine?.catch(() => {}); // a start may still make a container
+				if (await isLinux(c.db)) await deleteContainers(c.actorId);
+			} catch (error) {
+				c.vars.stopping = undefined;
+				throw error;
+			}
 			c.destroy();
 		},
 	},
 
 	async onRequest(c, request) {
-		const op = new URL(request.url).pathname.slice(1);
+		const op = new URL(request.url).searchParams.get("op")!;
 		try {
 			const { args, data } = unpack(new Uint8Array(await request.arrayBuffer()));
+			if (c.vars.stopping === "for good") throw new ComputerError("not_found", "This computer is being deleted");
 			if (c.vars.stopping) return fallingAsleep();
 			const machine = await started(c);
 			if (c.aborted) return fallingAsleep(); // the start took so long that the caller has gone
@@ -63,12 +82,6 @@ function started(c: any): Promise<Machine> {
 	});
 }
 
-async function stop(c: any): Promise<void> {
-	c.vars.stopping = true;
-	const machine: Machine | undefined = await c.vars.machine?.catch(() => {});
-	await machine?.stop();
-}
-
 /** A computer stays the kind it is. Only one that has nothing yet becomes the kind that is set now. */
 async function isLinux(db: RawAccess): Promise<boolean> {
 	const [container] = await db.execute("SELECT id FROM container");
@@ -85,11 +98,12 @@ function tellable(error: unknown): ComputerError {
 
 /** Runs a command. The answer is its output while it runs, and at the end its exit code. */
 async function run(c: any, machine: Machine, { id, ...program }: Program & { id: string }): Promise<Response> {
-	const { kind } = (await machine.call("stat", { path: program.cwd, follow: true }, new Uint8Array())) as Entry;
+	const { kind } = (await machine.call("stat", { path: program.cwd, follow: true }, new Uint8Array())) as FileInfo;
 	if (kind !== "directory") throw new ComputerError("not_directory", `Not a folder: ${program.cwd}`);
 	if (c.vars.stopping) return fallingAsleep();
-	// If the answer to this call gets lost, it may be sent again. This row makes the second one fail.
-	await c.db.execute("INSERT INTO runs VALUES (?, ?)", id, Date.now());
+	// If Rivet crashes, the call is sent again (host-process.ts). A command that had begun must not run twice.
+	const [isFirst] = await c.db.execute("INSERT OR IGNORE INTO runs VALUES (?, ?) RETURNING id", id, Date.now());
+	if (!isFirst) throw new ComputerError("unknown", "The computer was lost while the command ran");
 	await c.db.execute("DELETE FROM runs WHERE at < ?", Date.now() - 3_600_000);
 
 	let reader: ReadableStreamDefaultController<Uint8Array>;
@@ -125,6 +139,7 @@ async function run(c: any, machine: Machine, { id, ...program }: Program & { id:
 	}, 20_000);
 	const finish = async () => {
 		const code = await machine.run(program, stopped.signal, tell).finally(() => clearInterval(timer));
+		if (c.vars.stopping) throw new ComputerError("unknown", "The computer was stopped while the command ran");
 		await machine.save(); // the exit code is told only once the files are kept
 		end(EXIT, String(code));
 	};

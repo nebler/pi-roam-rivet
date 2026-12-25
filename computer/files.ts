@@ -1,9 +1,8 @@
 // The file calls of a computer, on agentOS's file system.
 import { posix } from "node:path";
-import { ComputerError, type Entry, type ErrorCode } from "./client.ts";
+import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
+import { ComputerError } from "./client.ts";
 import type { AgentOsFiles } from "./machine.ts";
-
-const MB = 1024 * 1024;
 
 type FileCall = (machine: AgentOsFiles, args: any, data: Uint8Array) => Promise<unknown>;
 
@@ -42,12 +41,9 @@ export const changes: Record<string, FileCall> = {
 		const file = await behindLink(machine, path);
 		const old = await look(machine, file, true);
 		if (!old) return changes.write!(machine, { path: file }, data);
-		if (Number(old.size) + data.length <= 8 * MB) return machine.fs.pwrite(file, Number(old.size), data);
-		// `pwrite` sends the whole file back and forth, and agentOS takes at most 12 MB in one call.
-		const piece = `/tmp/${crypto.randomUUID()}`;
-		await machine.fs.writeFile(piece, data);
-		const { exitCode, stderr } = await machine.vm.process.execFile("sh", ["-c", 'cat "$1" >> "$2"; code=$?; rm "$1"; exit $code', "sh", piece, file], { output: { capture: "all" } });
-		if (exitCode !== 0) throw new Error(`Not written: ${stderr}`);
+		// Private to agentOS: its public file system's `pwrite` reads and writes the whole file, and fails when that is more than 6 MB.
+		const { _sidecarClient: client, _sidecarSession: session, _sidecarVm: id } = machine.vm as any;
+		await client.pwrite(session, id, file, Number(old.size), data);
 	},
 
 	truncate: ({ fs }, { path, size }) => fs.truncate(path, size),
@@ -79,9 +75,9 @@ export const changes: Record<string, FileCall> = {
 	},
 };
 
-async function list(machine: AgentOsFiles, { path }: { path: string }): Promise<Entry[]> {
+async function list(machine: AgentOsFiles, { path }: { path: string }): Promise<FileInfo[]> {
 	const names: string[] = (await machine.fs.readDir(path)).filter((name: string) => name !== "." && name !== "..");
-	const entries: Entry[] = [];
+	const entries: FileInfo[] = [];
 	for (let at = 0; at < names.length; at += 32) { // agentOS refuses more than 1000 calls at once
 		await Promise.all(names.slice(at, at + 32).map(async (name) => {
 			const full = posix.join(path, name);
@@ -107,20 +103,19 @@ async function behindLink(machine: AgentOsFiles, path: string): Promise<string> 
 	return there?.isSymbolicLink ? ((await reads.realpath!(machine, { path }, new Uint8Array())) as string) : path;
 }
 
-function entry(path: string, found: any): Entry {
+function entry(path: string, found: any): FileInfo {
 	const kind = found.isSymbolicLink ? "symlink" : found.isDirectory ? "directory" : "file";
 	return { name: posix.basename(path), path, kind, size: Number(found.size), mtimeMs: found.mtimeMs };
 }
 
-const CODES: Record<string, ErrorCode> = {
+const CODES: Record<string, FileErrorCode> = {
 	ENOENT: "not_found", ENOTDIR: "not_directory", EISDIR: "is_directory", EACCES: "permission_denied", EPERM: "permission_denied",
 	EROFS: "permission_denied", EEXIST: "invalid", ENOTEMPTY: "invalid", EINVAL: "invalid", ELOOP: "invalid", ENOSYS: "not_supported",
 };
 
-/** agentOS puts the POSIX name into the message. */
-export function asComputerError(error: unknown): ComputerError {
-	if (error instanceof ComputerError) return error;
-	const text = error instanceof Error ? error.message : String(error);
-	const name = /\bE[A-Z]{3,}\b/.exec(text)?.[0] ?? "";
-	return new ComputerError(CODES[name] ?? "unknown", text.replace(/^sidecar rejected request \d+: /, ""));
+/** agentOS puts the POSIX name into the message. An error without one stays as it is, and actor.ts keeps it from the chat. */
+export function asComputerError(error: any): any {
+	const text = String(error?.message);
+	const code = CODES[/\bE[A-Z]{3,}\b/.exec(text)?.[0] ?? ""];
+	return code && !(error instanceof ComputerError) ? new ComputerError(code, text.replace(/^sidecar rejected request \d+: /, "")) : error;
 }

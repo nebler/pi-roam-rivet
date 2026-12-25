@@ -61,7 +61,11 @@ part("files", 10_000, async (c) => {
 	await c.remove(`${HOME}/a`, { force: true });
 	await run(c, "mkfifo pipe");
 	await assert.rejects(text(c, "pipe"), /named pipe/);
-	await assert.rejects(c.write(`${HOME}/pipe`, Buffer.from("x")), /named pipe/);
+	await run(c, "echo a > locked; chmod 444 locked");
+	for (const size of [1, PART + 1]) {
+		await assert.rejects(c.write(`${HOME}/pipe`, Buffer.alloc(size)), /named pipe/);
+		await assert.rejects(c.write(`${HOME}/locked`, Buffer.alloc(size)), code("permission_denied"));
+	}
 	await run(c, "mkdir many; touch many/{1..3000}");
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
 });

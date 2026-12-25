@@ -1,25 +1,28 @@
 // Runs computer/host.ts beside Roam's server: started when a computer is first needed, and again if it stopped.
 import { type ChildProcess, fork } from "node:child_process";
+import { once } from "node:events";
 import { setTimeout } from "node:timers/promises";
-import { createClient } from "rivetkit/client";
+import type { Registry } from "rivetkit";
+import { type Client, createClient } from "rivetkit/client";
+import type { computer } from "./computer/actor.ts";
 import type { Send } from "./computer/client.ts";
 import { FALLING_ASLEEP } from "./computer/wire.ts";
 
 export type State = "awake" | "asleep" | "starting" | "new" | "unknown";
 
-const READS = ["stat", "list", "realpath", "read"]; // calls that change nothing
-const PATIENCE_MS = 60_000; // how long reads are made again; a killed Rivet needs up to 30 seconds
+// Calls that can be sent again without harm: they change nothing, or the actor knows the command already.
+const REPEATABLE = ["stat", "list", "realpath", "read", "run"];
+const PATIENCE_MS = 60_000; // for how long; a killed Rivet needs up to 30 seconds
 
-type Rivet = { endpoint: string; token: string; client: ReturnType<typeof createClient<any>> };
+type Rivet = { endpoint: string; token: string; client: Client<Registry<{ computer: typeof computer }>> };
 
 /** Something the person can do something about, so the chat is told. */
 class Problem extends Error {}
 
-/** The computer was falling asleep and did nothing with the call. The second name is what Rivet itself says. */
-async function cameTooLate(answer: Response): Promise<boolean> {
-	const { code } = await answer.clone().json().catch(() => ({}));
-	return code === FALLING_ASLEEP || code === "actor_stopped_while_waiting";
-}
+/** The computer was falling asleep and did nothing with the call. The second is what Rivet itself says. */
+const NOT_DONE = [FALLING_ASLEEP, "actor_stopped_while_waiting"];
+/** Rivet's word for a crash in the middle of a call. */
+const MAYBE_DONE = "request_outcome_unknown";
 
 export class HostProcess {
 	#program: string;
@@ -52,26 +55,33 @@ export class HostProcess {
 		return this.#rivet;
 	}
 
-	stop(): void {
-		this.child?.kill();
+	/** Rivet has ended, and every computer is saved, when this is done. */
+	async stop(): Promise<void> {
+		if (!this.child?.connected) return;
+		const ended = once(this.child, "exit");
+		this.child.disconnect(); // it stops itself then
+		await ended;
 	}
 
 	/** Carries calls to the computer named `key`. Rivet makes it at the first call and wakes it when it sleeps. */
 	sendTo(key: string): Send {
 		return async (op, body, signal) => {
-			const path = `/${encodeURIComponent(op)}`; // a chat must not get to `../action/delete`
+			const path = `/?op=${encodeURIComponent(op)}`; // not in the path: a chat must not get to `../action/delete`
 			const start = Date.now();
-			const giveUp = start + (READS.includes(op) ? PATIENCE_MS : 0);
+			const isRepeatable = REPEATABLE.includes(op);
+			const isOver = () => Date.now() > start + PATIENCE_MS;
 			for (;;) {
 				try {
 					const { client } = await this.#connect();
-					const answer = await client.computer!.getOrCreate([key]).fetch(path, { method: "POST", body: Buffer.from(body), signal: signal ?? null });
-					if (answer.ok || Date.now() > start + PATIENCE_MS || !(await cameTooLate(answer))) return answer;
+					const answer = await client.computer.getOrCreate([key]).fetch(path, { method: "POST", body: Buffer.from(body), signal: signal ?? null });
+					if (answer.ok || isOver()) return answer;
+					const { code } = await answer.clone().json().catch(() => ({}));
+					if (!NOT_DONE.includes(code) && !(isRepeatable && code === MAYBE_DONE)) return answer;
 					await setTimeout(200);
 				} catch (error) {
 					if (signal?.aborted) throw error;
 					if (error instanceof Problem) return Response.json({ code: "unknown", message: error.message }, { status: 400 });
-					if (Date.now() < giveUp) {
+					if (isRepeatable && !isOver()) {
 						await setTimeout(1000);
 						continue;
 					}
@@ -99,7 +109,7 @@ export class HostProcess {
 	async destroy(key: string): Promise<void> {
 		const rivet = await this.#connect();
 		const actor = await this.#find(rivet, key);
-		if (actor) await rivet.client.computer!.getForId(actor.actor_id).action({ name: "delete", args: [] });
+		if (actor) await rivet.client.computer.getForId(actor.actor_id).delete();
 	}
 
 	async #find({ endpoint, token }: Rivet, key: string): Promise<any> {
