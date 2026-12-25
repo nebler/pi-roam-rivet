@@ -52,8 +52,9 @@ What is different:
 - Commands run as a normal user who can't become root, with at most 4 GiB of memory. CPU and disk are not limited.
 - A program started with `&` goes on after its command, until the computer sleeps. Taking the computer away from the chat doesn't stop it.
 - The provider gives a program's output and errors as one stream, and holds all of it in memory until the program ends. A command with more than 512 MB of output fails.
+- A file call ends after 50 seconds, for example reading a named pipe.
 - If Rivet crashes, the container goes on until the computer is used again. Then it starts anew, and old programs have ended.
-- Removal needs Docker running. `docker ps -a` shows the containers as `rivet-sandbox-…`.
+- Removal needs Docker running; if it fails, Roam tries again. `docker ps -a` shows the containers as `rivet-sandbox-…`.
 - Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
 
 **Why not agentOS with [a sandbox attached](https://rivet.dev/agentos/docs/sandboxes)?** By default that sandbox is deleted when agentOS stops, so its files would be gone after every sleep. And the agent would have to know that some commands need `agentos-sandbox run-command` in front.
@@ -95,7 +96,7 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 | A command while it sleeps, with waking up | 0.5 to 1.4 s |
 | After `kill -9` of Rivet, until the files can be read | 13 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
-- **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep.
+- **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. The full text of long output is in `~/.pi/output`, for about the last 20 commands that had it.
 - **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.
 - **A crash can lose the command that was running.** The actor rejects duplicate command IDs for an hour. It saves files before reporting success.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
@@ -103,7 +104,8 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 
 ## agentOS limits
 
-- It needs 4 GiB of free disk space to start.
+- It needs 4 GiB of free disk space to start. A computer holds at most 1 GB, and Rivet's own data can take 2.5 times the size of the files.
+- Many files make it slower: with 600 MB, waking took 26 s. Writing that much in one command can overload Rivet; then the chat is told that the files were not saved.
 - Not working: programs made for Linux, terminals in the page, web servers and MCP servers on the computer, programs with native parts (Vite, esbuild), `npm init`, and `npx <tool>` for a tool installed in the folder (use `node node_modules/<tool>/…`).
 - It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
 
