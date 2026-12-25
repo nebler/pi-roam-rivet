@@ -51,7 +51,7 @@ What is different:
 - **A container is a weaker wall than agentOS, so use it only for code you trust.** At every wake the actor blocks IPv6, private networks and the addresses this machine has at that moment. The internet and DNS stay open. The rules come a moment after the container starts, so they are a precaution, not a guarantee.
 - Commands run as a normal user who can't become root, with at most 4 GiB of memory. CPU and disk are not limited.
 - A program started with `&` goes on until the computer sleeps, even if the computer is taken away from the chat. After a crash of Rivet it goes on until the computer is used again.
-- The provider mixes a program's output and errors, and holds them in memory: a command with more than 512 MB fails. A file call ends after 50 seconds, for example reading a named pipe.
+- The provider mixes a program's output and errors, and holds them in memory: a command with more than 512 MB fails. A file call ends after 50 seconds. Named pipes work only in commands. If a start takes longer than a minute, a call says "Action timed out"; try again.
 - Deleting a computer needs Docker running; if it fails, Roam tries again. `docker ps -a` shows the containers as `rivet-sandbox-…`.
 - Tested with Docker Desktop on an Apple silicon Mac only. Rivet calls this provider "for local development".
 
