@@ -127,6 +127,7 @@ for (const how of ["kill", "killEngine"] as const) {
 part("saving", 5000, async (w) => { // programs must be able to write while their files are being saved
 	const c = w.computer("saving");
 	await run(c, ["node", "-e", "const fs = require('fs'); for (let i = 0; i < 2000; i++) fs.writeFileSync('f' + i, 'x')"]);
+	assert.equal((await run(c, "mkdir .saving; echo a name we once used > .saving/file")).code, 0);
 	const writer = run(c, ["node", "-e", `
 		const fs = require("fs"); let failed = 0, n = 0;
 		for (const end = Date.now() + 12000; Date.now() < end; n++) try {

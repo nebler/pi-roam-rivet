@@ -58,10 +58,12 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	mkdirSync(awake, { recursive: true });
 	const folder = mkdtempSync(join(awake, "computer-"));
 
-	// agentOS gathers writes before its index has them. Making a folder makes it finish those first.
+	// agentOS gathers writes before its index has them. Making a link makes it finish those first. (Making a folder does
+	// too, but its row stays in the index for ever.)
 	const flush = async () => {
-		await fs.createDir(`${HOME}/.saving`);
-		await fs.removeDir(`${HOME}/.saving`);
+		const link = `${HOME}/.saving-${crypto.randomUUID()}`;
+		await fs.symlink("nowhere", link);
+		await fs.removeFile(link);
 	};
 	const disk = await openDisk(db, folder, flush);
 	const sidecar = await AgentOs.createSidecar(); // agentOS's own process, one for each computer
