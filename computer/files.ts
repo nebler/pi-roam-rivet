@@ -41,7 +41,7 @@ export const changes: Record<string, FileCall> = {
 		const file = await behindLink(machine, path);
 		const old = await look(machine, file, true);
 		if (!old) return changes.write!(machine, { path: file }, data);
-		// Private to agentOS: its public file system's `pwrite` reads and writes the whole file, and fails when that is more than 6 MB.
+		// Private to agentOS, like `fs`, whose own `pwrite` sends the whole file back and forth and fails above 6 MB.
 		const { _sidecarClient: client, _sidecarSession: session, _sidecarVm: id } = machine.vm as any;
 		await client.pwrite(session, id, file, Number(old.size), data);
 	},
@@ -116,6 +116,7 @@ const CODES: Record<string, FileErrorCode> = {
 /** agentOS puts the POSIX name into the message. An error without one stays as it is, and actor.ts keeps it from the chat. */
 export function asComputerError(error: any): any {
 	const text = String(error?.message);
+	if (/ENOSPC|maximum filesystem size/.test(text)) return new ComputerError("unknown", "The computer is full: its files can take 1 GB");
 	const code = CODES[/\bE[A-Z]{3,}\b/.exec(text)?.[0] ?? ""];
 	return code && !(error instanceof ComputerError) ? new ComputerError(code, text.replace(/^sidecar rejected request \d+: /, "")) : error;
 }

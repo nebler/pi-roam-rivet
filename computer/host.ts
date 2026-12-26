@@ -14,9 +14,6 @@ process.env.RIVETKIT_STORAGE_PATH = join(storage, "rivet");
 process.env.RIVET_LOG_LEVEL ??= "error";
 process.env.COMPUTERS_AWAKE = join(storage, "awake");
 process.env.TMPDIR = join(storage, "tmp"); // agentOS's small temporary files
-// A host that was killed leaves things in both. Rivet has the files.
-for (const folder of [process.env.COMPUTERS_AWAKE, process.env.TMPDIR]) rmSync(folder, { recursive: true, force: true });
-mkdirSync(process.env.TMPDIR);
 
 function giveUp(why: string): never {
 	process.send?.({ problem: `The computer can't start: ${why}` });
@@ -33,14 +30,18 @@ process.env.RIVET__AUTH__ADMIN_TOKEN = token;
 
 // Rivet's data is kept by a program of its own, the engine. On macOS it lives on if its host was killed, and then nobody
 // would ever stop it. So we end it, and start a new one. If its host is only slow to stop, we wait for both.
-for (let ended = false; process.platform === "darwin"; await setTimeout(200)) {
+for (let signalled = false; process.platform === "darwin" && process.connected !== false; await setTimeout(200)) {
 	const programs = execFileSync("ps", ["-axwwo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 2 ** 26 }).split("\n");
-	const engine = programs.find((line) => line.includes("rivet-engine") && line.includes(`${storage}/`));
+	const engine = programs.find((line) => line.includes(`rivet-engine --config ${process.env.RIVETKIT_STORAGE_PATH}/`));
 	if (!engine) break;
 	const [pid, parent] = engine.trim().split(/\s+/).map(Number) as [number, number];
-	if (parent === 1 && !ended) process.kill(pid);
-	ended ||= parent === 1;
+	if (parent !== 1 || signalled) continue;
+	process.kill(pid);
+	signalled = true;
 }
+// Only now, because a host that is slow to stop still saves from there. One that was killed left things in both.
+for (const folder of [process.env.COMPUTERS_AWAKE, process.env.TMPDIR]) rmSync(folder, { recursive: true, force: true });
+mkdirSync(process.env.TMPDIR);
 
 const isFree = (port: number) => new Promise<boolean>((done) => {
 	const server = createServer().once("error", () => done(false));

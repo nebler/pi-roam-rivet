@@ -67,6 +67,8 @@ part("files", 5000, async (w) => {
 	await assert.rejects(givenUp);
 	assert.equal((await c.stat(`${HOME}/log`, true)).size, 2 * PART, "a write that is given up leaves the old file");
 
+	await assert.rejects(c.truncate(`${HOME}/log`, 2 ** 31), /is full/);
+
 	await run(c, "mkdir -p a/b; echo hi > a/b/c; ln -s a/b/c link; ln -s nowhere dead");
 	assert.equal(await text(c, "link"), "hi\n");
 	assert.equal(await c.realpath(`${HOME}/link`), `${HOME}/a/b/c`);
@@ -133,7 +135,7 @@ part("sleep", 1000, async (w) => {
 	assert.equal(await w.state("s"), "starting"); // Rivet itself
 	const c = w.computer("s");
 	await run(c, "echo kept > file; echo gone > /tmp/file; printf '#!/bin/sh\\necho ran' > program; chmod 755 program");
-	const big = Buffer.alloc(5_000_000, "big");
+	const big = randomBytes(20_000_000); // so that waking takes a moment
 	await c.write(`${HOME}/big`, big);
 	assert.equal(w.awake().length, 1);
 	for (let n = 0; n < 2; n++) {
@@ -150,9 +152,27 @@ part("sleep", 1000, async (w) => {
 		await c.append(`${HOME}/n`, Buffer.from("n"));
 	}
 	assert.equal(await text(c, "n"), "n".repeat(10));
-	await w.destroy("s");
+	await w.asleep("s");
+	const late = run(c, "echo no > file").catch(() => {});
+	await wait(100);
+	await w.destroy("s"); // while it wakes
+	await late; // it must not make a new computer
 	await until("deleted", async () => (await w.state("s")) === "new");
 	assert.deepEqual(await c.list(HOME), []);
+});
+
+part("restart", 60_000, async (w) => {
+	const c = w.computer("r");
+	const running = run(c, ["node", "-e", `
+		const fs = require("fs");
+		for (let i = 0; i < 1000; i++) fs.writeFileSync("f" + i, Buffer.alloc(65536, i + " "));
+		fs.mkdirSync("written"); setTimeout(() => {}, 60000)`]);
+	running.catch(() => {});
+	await until("written", () => c.stat(`${HOME}/written`, false).then(() => true, () => false));
+	const stopped = w.restart();
+	assert.equal((await c.list(HOME)).length, 1001, "the next Rivet waits until the first has saved");
+	await stopped;
+	await assert.rejects(running);
 });
 
 for (const how of ["kill", "killEngine", "killHost"] as const) {

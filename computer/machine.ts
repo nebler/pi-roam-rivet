@@ -73,7 +73,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		permissions: { network: "allow" }, // the internet; the host's own localhost stays closed
 		software: tools.map((packagePath) => ({ packagePath })),
 	});
-	// Private to agentOS: its public file calls have no lstat, pwrite, truncate or readlink.
+	// Private to agentOS: its public file calls have no lstat, truncate or readlink.
 	const fs = (vm as any)._vfs();
 	if (disk.isNew) await fs.chown(HOME, USER, USER);
 

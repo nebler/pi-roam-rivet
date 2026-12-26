@@ -54,10 +54,9 @@ export const computer = actor({
 		const op = new URL(request.url).searchParams.get("op")!;
 		try {
 			const { args, data } = unpack(new Uint8Array(await request.arrayBuffer()));
-			if (c.vars.stopping === "for good") throw new ComputerError("not_found", "This computer is being deleted");
-			if (c.vars.stopping) return fallingAsleep();
+			if (c.vars.stopping) return refuse(c);
 			const machine = await started(c);
-			if (c.aborted) return fallingAsleep(); // the start took so long that the caller has gone
+			if (c.vars.stopping || c.aborted) return refuse(c); // the start may take long
 			if (op === "run") return await run(c, machine, args);
 
 			const result = await machine.call(op, args, data);
@@ -69,8 +68,12 @@ export const computer = actor({
 	},
 });
 
-/** Rivet sometimes still hands us a call then. Nothing was done yet, so it can be made again, which wakes the computer. */
-const fallingAsleep = () => Response.json({ code: FALLING_ASLEEP }, { status: 400 });
+/** Rivet sometimes still hands us a call while the computer falls asleep. Nothing was done yet, so host-process.ts makes the
+ * call again, which wakes the computer. For one that is being deleted it must not: Rivet would make a new one. */
+function refuse(c: any): Response {
+	if (c.vars.stopping === "for good") throw new ComputerError("not_found", "This computer is being deleted");
+	return Response.json({ code: FALLING_ASLEEP }, { status: 400 });
+}
 
 /** The first call starts the machine, and after a failed start the next one tries again. Not in `createVars`: if that
  * fails or takes too long, Rivet starts the actor again and again, and no call gets an answer. */
@@ -100,7 +103,7 @@ function tellable(error: unknown): ComputerError {
 async function run(c: any, machine: Machine, { id, ...program }: Program & { id: string }): Promise<Response> {
 	const { kind } = (await machine.call("stat", { path: program.cwd, follow: true }, new Uint8Array())) as FileInfo;
 	if (kind !== "directory") throw new ComputerError("not_directory", `Not a folder: ${program.cwd}`);
-	if (c.vars.stopping) return fallingAsleep();
+	if (c.vars.stopping) return refuse(c);
 	// If Rivet crashes, the call is sent again (host-process.ts). A command that had begun must not run twice.
 	const [isFirst] = await c.db.execute("INSERT OR IGNORE INTO runs VALUES (?, ?) RETURNING id", id, Date.now());
 	if (!isFirst) throw new ComputerError("unknown", "The computer was lost while the command ran");

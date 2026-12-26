@@ -11,7 +11,7 @@ import { ids, owner as ownerOf, refused, testServer, thingsStore } from "@earend
 import { HOME, openComputer } from "../computer/client.ts";
 import { Relay, RivetComputer } from "../contract.ts";
 import { copyPlugin } from "../demo/stage.ts";
-import { useRelay } from "../relay.ts";
+import { answerRelay, useRelay } from "../relay.ts";
 import { addressOf, run, until, wait } from "./kit.ts";
 
 const folder = realpathSync(mkdtempSync("/tmp/rivet-roam-"));
@@ -106,4 +106,12 @@ test("deleting the computer deletes it in Rivet", { timeout: 60_000 }, async () 
 	assert.equal((await actors()).length, 1);
 	await server.host.root(async (ctx) => (await ctx.get(Things, {})).remove({ thing: machine } as never, ctx), context);
 	await until("deleted", async () => (await actors()).length === 0);
+});
+
+test("a command can be stopped while it is still being sent", async () => {
+	let sent: AbortSignal | undefined;
+	const { methods } = answerRelay((_op, _body, signal) => { sent = signal; return new Promise(() => {}); });
+	void methods.call({ op: "run", body: new Uint8Array(), stream: "s" }, context as never);
+	await methods.stop({ stream: "s" }, context as never);
+	assert.equal(sent?.aborted, true);
 });

@@ -32,7 +32,7 @@ Then, in Pi Roam:
 2. In a new chat, choose *without a project* → *Choose a folder* → *Rivet computer*.
 3. Ask for something. The line below the chat says whether the computer is awake.
 
-The plugin starts Rivet itself when a computer is first needed. The first start downloads about 200 MB: agentOS, and its tools into `~/.cache/agentos`.
+The plugin starts Rivet itself when a computer is first needed. The first start downloads about 200 MB into `~/.cache/agentos`: agentOS and its tools.
 
 ## A Linux computer
 
@@ -97,7 +97,7 @@ This is about the usual agentOS computer. Measured on a busy M-series Mac, with 
 
 - **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Of long output, the first 4 MB are kept in `~/.pi/output`, for the last 20 commands that had it. That is up to 80 MB of the computer's 1 GB.
 - **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.
-- **A crash can lose the command that was running.** The chat is told, and the command is not run a second time. Calls that come right after the crash wait up to a minute for Rivet. A command's success is told only when its files are saved.
+- **A crash can lose the command that was running.** The chat is told, and the command is not run a second time. Right after a crash, reads and commands wait up to a minute for Rivet. A change to a file may fail at once; then it can be tried again. A command's success is told only when its files are saved.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
 - **Everyone who may use a computer shares its files.**
 - **Deleting a computer deletes its actor.** Traces of its files can stay in Rivet's storage for a while, until Rivet cleans up.

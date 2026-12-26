@@ -47,6 +47,12 @@ export async function world(sleepMs: number) {
 		},
 		killHost: () => process.kill(host.child!.pid!, "SIGKILL"),
 		killEngine: () => engines().forEach((pid) => process.kill(Number(pid), "SIGKILL")),
+		/** Pi Roam stops and starts again at once, while its first Rivet is still saving. */
+		restart(): Promise<void> {
+			const stopped = host.stop();
+			host = start();
+			return stopped;
+		},
 		async end() {
 			await host.stop();
 			const left = engines();

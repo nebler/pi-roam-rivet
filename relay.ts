@@ -5,7 +5,7 @@ import type { Relay } from "./contract.ts";
 
 /** The server's end. `close` stops every command that still runs, for when the chat ends or may no longer work here. */
 export function answerRelay(send: Send): { methods: Implementation<typeof Relay>; close(): void } {
-	const streams = new Map<string, { reader: ReadableStreamDefaultReader<Uint8Array>; command: AbortController }>();
+	const streams = new Map<string, { command: AbortController; reader?: ReadableStreamDefaultReader<Uint8Array> }>();
 	/** Runs `work`, and stops `command` if the caller leaves meanwhile. */
 	async function whileWanted<T>(context: Context, command: AbortController, work: () => Promise<T>): Promise<T> {
 		const leave = () => command.abort();
@@ -21,22 +21,26 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 		methods: {
 			async call({ op, body, stream }, context) {
 				const command = new AbortController();
+				streams.set(stream, { command }); // already now, so that `stop` and `close` find it
 				return whileWanted(context, command, async () => {
 					const response = await send(op, body, command.signal);
 					let answer = response.body!;
 					if (op !== "run" || !response.ok) {
 						const whole = await response.blob();
-						if (whole.size <= PART) return { ok: response.ok, body: await whole.bytes() };
+						if (whole.size <= PART) {
+							streams.delete(stream);
+							return { ok: response.ok, body: await whole.bytes() };
+						}
 						answer = whole.stream(); // for example the list of a very big folder
 					}
-					streams.set(stream, { reader: answer.getReader(), command });
+					streams.set(stream, { command, reader: answer.getReader() });
 					return { ok: response.ok };
 				});
 			},
 			async next({ stream }, context) {
 				const found = streams.get(stream);
-				if (!found) return {};
-				const { done, value } = await whileWanted(context, found.command, () => found.reader.read());
+				if (!found?.reader) return {};
+				const { done, value } = await whileWanted(context, found.command, () => found.reader!.read());
 				if (!done) return { chunk: value };
 				streams.delete(stream);
 				return {};

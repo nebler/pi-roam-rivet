@@ -117,7 +117,9 @@ export function computerEnv(computer: Computer, { id, cwd }: { id: string; cwd: 
 				}),
 				scanLines: ({ startLine, endLine }, ctx) => at(full, ctx, async (_, signal) => {
 					const scanner = new LineScanner(startLine, endLine);
-					scanner.push((await reader.get()) ?? (await computer.read(full, signal)));
+					const data = await reader.get();
+					if (data) scanner.push(data);
+					else for (let at = 0; at < info.size; at += PART) scanner.push(await computer.readPart(full, at, PART, signal));
 					return scanner.finish();
 				}),
 				close: reader.close,

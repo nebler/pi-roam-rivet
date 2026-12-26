@@ -30,13 +30,15 @@ export class HostProcess {
 	child: ChildProcess | undefined;
 	#rivet: Promise<Rivet> | undefined;
 	#broken = false; // the last start failed
+	#stopped = false;
 
 	constructor(program: string, storage: string) {
 		this.#program = program;
 		this.#storage = storage;
 	}
 
-	#connect(): Promise<Rivet> {
+	async #connect(): Promise<Rivet> {
+		if (this.#stopped) throw new Problem("Pi Roam is stopping");
 		this.#rivet ??= new Promise<Rivet>((resolve, reject) => {
 			this.#broken = true; // until it answers
 			const child = fork(this.#program, { env: { ...process.env, STORAGE: this.#storage }, stdio: ["ignore", 2, 2, "ipc"] });
@@ -57,6 +59,7 @@ export class HostProcess {
 
 	/** Rivet has ended, and every computer is saved, when this is done. */
 	async stop(): Promise<void> {
+		this.#stopped = true;
 		if (!this.child?.connected) return;
 		const ended = once(this.child, "exit");
 		this.child.disconnect(); // it stops itself then

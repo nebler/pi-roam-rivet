@@ -77,7 +77,6 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 
 		const missing = [...wanted.keys()].filter((key) => !saved.has(key));
 		const unused = [...saved].filter((key) => !wanted.has(key));
-		for (const key of unused) saved.delete(key); // before they are deleted, in case that fails half-way
 		do {
 			const batch: string[] = [];
 			await db.transaction(async (tx) => {
@@ -90,7 +89,10 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 				}
 				if (missing.length > 0) return;
 				await tx.execute("INSERT OR REPLACE INTO disk VALUES (1, ?)", JSON.stringify(pieces));
-				for (const key of unused) await tx.execute("DELETE FROM pieces WHERE key = ?", key);
+				for (const key of unused) {
+					saved.delete(key); // first, in case the transaction fails
+					await tx.execute("DELETE FROM pieces WHERE key = ?", key);
+				}
 			});
 			for (const key of batch) saved.add(key); // only now: a transaction that fails keeps none of them
 		} while (missing.length > 0);
