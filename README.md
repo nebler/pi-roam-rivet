@@ -13,11 +13,11 @@ An agent installed [Blood](https://github.com/anomalyco/blood), a new language, 
 
 It also works without Docker: [an agent tries ZeroLang](demo/zerolang.mp4), with [the files it made](demo/zerolang).
 
-This is a rough version that shows the idea. Tested on an Apple silicon Mac with Pi Roam 1.11.0 and Node 26.15.1.
+This is a rough version that shows the idea. Tested with Pi Roam 1.11.0 and Node 26.15.1 on an Apple silicon Mac, and in a Debian container on that Mac.
 
 ## Try it
 
-You need Pi Roam 1.11 and Node 26.15.1 or newer. The plugin runs Rivet on your machine, without an account; it can't use Rivet Cloud. Pi Roam still needs a model.
+You need Pi Roam 1.11 and Node 26.15.1 or newer. The plugin runs Rivet on your machine, without an account; it can't use Rivet Cloud. Pi Roam still needs a model. On Linux, agentOS needs glibc, so Alpine doesn't work.
 
 ```sh
 npm ci --ignore-scripts                          # in this folder
@@ -99,7 +99,7 @@ This is about the usual agentOS computer. Measured on an M-series Mac with a sma
 - **It sleeps after 30 seconds without work**, or after `COMPUTER_SLEEP_MS`. A running command keeps it awake. Programs started with `&` end with their command.
 - **A crash can lose the command that was running.** The chat is told, and the command is not run a second time. Right after a crash, reads and commands wait up to a minute for Rivet. A change to a file may fail at once; then it can be tried again. A command's success is told only when its files are saved.
 - **On macOS, Rivet's engine goes on if its host is killed.** `computer/host.ts` finds it with `ps` at the next start, and ends it.
-- **When Pi Roam stops, a computer has 30 seconds to save** what a running command changed. Rivet sets this limit.
+- **When Pi Roam stops, a computer has 30 seconds to save** what a running command changed. Rivet sets this limit. As a systemd service, Pi Roam probably needs `KillMode=mixed`: by default systemd stops Rivet's engine at the same moment, and those changes are lost.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
 - **Everyone who may use a computer shares its files.**
 - **Rivet's data is in one folder**, `rivet.computer` in Pi Roam's data folder, with the computers' files and the token. Rivet needs 4 GiB of free disk space to start, and can take 2.5 times the size of the files.

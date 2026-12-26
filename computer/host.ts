@@ -4,7 +4,7 @@
 //   COMPUTER_SLEEP_MS   after how long without work a computer sleeps; the tests make it short
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -32,21 +32,32 @@ if (!existsSync(tokenFile)) writeFileSync(tokenFile, randomBytes(24).toString("h
 const token = readFileSync(tokenFile, "utf8");
 process.env.RIVET__AUTH__ADMIN_TOKEN = token;
 
-// Rivet's data is kept by a program of its own, the engine. On macOS it lives on if its host was killed, and then nobody
-// would ever stop it. So we end it, and start a new one. If its host is only slow to stop, we wait for both. (`ps -x` lists
-// this user's programs.)
+// Rivet's data is kept by a program of its own, the engine, and only one may use our folder. It ends after its host has saved
+// everything, so we wait for that. If its host was killed, it ends by itself on Linux. On macOS it would run for ever, so we end it.
 const exitIfAlone = () => { if (process.connected === false) process.exit(); }; // the plugin is gone
-for (let signalled = false; process.platform === "darwin"; await setTimeout(200)) {
+for (let signalled = false; ; await setTimeout(200)) {
 	exitIfAlone(); // before the folders below are emptied: the first host may still save
-	const env = { ...process.env, LC_ALL: "en_US.UTF-8" }; // else `ps` garbles a letter like ü in our folder's name
-	const programs = execFileSync("ps", ["-xwwo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 2 ** 26, env }).split("\n");
-	const engine = programs.find((line) => line.includes(`rivet-engine --config ${process.env.RIVETKIT_STORAGE_PATH}/`));
+	const engine = programs().find((line) => line.includes(`rivet-engine --config ${process.env.RIVETKIT_STORAGE_PATH}/`));
 	if (!engine) break;
+	if (process.platform === "linux") continue;
 	const [pid, parent] = engine.trim().split(/\s+/).map(Number) as [number, number];
 	if (parent !== 1 || signalled) continue;
 	process.kill(pid);
 	signalled = true;
 }
+/** The commands of this user's programs. On macOS their ids and their parents' come before them. A small Linux has no `ps`. */
+function programs(): string[] {
+	if (process.platform === "linux") return readdirSync("/proc").filter((name) => /^\d+$/.test(name)).map((pid) => {
+		try {
+			return statSync(`/proc/${pid}`).uid === process.getuid!() ? readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ") : "";
+		} catch {
+			return ""; // it has just ended
+		}
+	});
+	const env = { ...process.env, LC_ALL: "en_US.UTF-8" }; // else `ps` garbles a letter like ü in our folder's name
+	return execFileSync("ps", ["-xwwo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 2 ** 26, env }).split("\n");
+}
+
 // Only now, because a host that is slow to stop still saves from there. One that was killed left things in both.
 for (const folder of [process.env.COMPUTERS_AWAKE, process.env.TMPDIR]) rmSync(folder, { recursive: true, force: true });
 mkdirSync(process.env.TMPDIR);

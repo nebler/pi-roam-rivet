@@ -170,7 +170,7 @@ part("restart", 60_000, async (w) => {
 		for (let i = 0; i < 1000; i++) fs.writeFileSync("f" + i, Buffer.alloc(65536, i + " "));
 		fs.mkdirSync("written"); setTimeout(() => {}, 60000)`]);
 	running.catch(() => {});
-	await until("written", () => c.stat(`${HOME}/written`, false).then(() => true, () => false));
+	await until("written", () => c.stat(`${HOME}/written`, false).then(() => true, () => false), 60_000); // slow in Docker on a Mac
 	const stopped = w.restart();
 	await w.state("r"); // starts the second one, which is stopped again while it waits for the first
 	await wait(500);
