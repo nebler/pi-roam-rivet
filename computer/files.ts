@@ -1,7 +1,7 @@
 // The file calls of a computer, on agentOS's file system.
 import { posix } from "node:path";
 import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
-import { ComputerError } from "./client.ts";
+import { ComputerError, PART } from "./client.ts";
 import type { AgentOsFiles } from "./machine.ts";
 
 type FileCall = (machine: AgentOsFiles, args: any, data: Uint8Array) => Promise<unknown>;
@@ -9,25 +9,8 @@ type FileCall = (machine: AgentOsFiles, args: any, data: Uint8Array) => Promise<
 export const reads: Record<string, FileCall> = {
 	stat: async ({ fs }, { path, follow }) => entry(path, follow ? await fs.stat(path) : await fs.lstat(path)),
 	list,
-	read: ({ fs }, { path, offset, length }) => fs.pread(path, offset, length),
-
-	/** agentOS's own `realpath` doesn't follow relative links on this kind of disk. */
-	async realpath({ fs }, { path }) {
-		let done = "/";
-		const rest: string[] = path.split("/");
-		for (let links = 0; rest.length > 0; ) {
-			const next = posix.join(done, rest.shift()!);
-			if (!(await fs.lstat(next)).isSymbolicLink) {
-				done = next;
-				continue;
-			}
-			if (++links > 40) throw new ComputerError("invalid", `Too many links: ${path}`);
-			const target: string = await fs.readlink(next);
-			if (target.startsWith("/")) done = "/";
-			rest.unshift(...target.split("/"));
-		}
-		return done;
-	},
+	realpath,
+	read: ({ fs }, { path, offset, length }) => fs.pread(path, offset, Math.min(length, PART)),
 };
 
 export const changes: Record<string, FileCall> = {
@@ -88,6 +71,24 @@ async function list(machine: AgentOsFiles, { path }: { path: string }): Promise<
 	return entries.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
+/** agentOS's own `realpath` doesn't follow relative links on this kind of disk. */
+async function realpath({ fs }: AgentOsFiles, { path }: { path: string }): Promise<string> {
+	let done = "/";
+	const rest = path.split("/");
+	for (let links = 0; rest.length > 0; ) {
+		const next = posix.join(done, rest.shift()!);
+		if (!(await fs.lstat(next)).isSymbolicLink) {
+			done = next;
+			continue;
+		}
+		if (++links > 40) throw new ComputerError("invalid", `Too many links: ${path}`);
+		const target: string = await fs.readlink(next);
+		if (target.startsWith("/")) done = "/";
+		rest.unshift(...target.split("/"));
+	}
+	return done;
+}
+
 /** What is at `path`, or nothing. */
 async function look({ fs }: AgentOsFiles, path: string, follow: boolean): Promise<any> {
 	try {
@@ -100,7 +101,7 @@ async function look({ fs }: AgentOsFiles, path: string, follow: boolean): Promis
 /** On this kind of disk, agentOS says that it wrote through a link, but the file stays as it was. So we write to the file itself. */
 async function behindLink(machine: AgentOsFiles, path: string): Promise<string> {
 	const there = await look(machine, path, false);
-	return there?.isSymbolicLink ? ((await reads.realpath!(machine, { path }, new Uint8Array())) as string) : path;
+	return there?.isSymbolicLink ? realpath(machine, { path }) : path;
 }
 
 function entry(path: string, found: any): FileInfo {

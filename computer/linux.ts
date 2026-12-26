@@ -10,7 +10,7 @@ import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
 import type { SandboxActorContext } from "@rivet-dev/sandbox-adapter";
 import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter/docker";
 import type { RawAccess } from "rivetkit/db";
-import { ComputerError, HOME } from "./client.ts";
+import { ComputerError, HOME, PART } from "./client.ts";
 import { type Machine, oneByOne } from "./machine.ts";
 import { ALIVE, OUT } from "./wire.ts";
 
@@ -59,7 +59,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 			: await sh(`find "$1" -maxdepth 0 ${PRINT}`, path))[0],
 		list: async ({ path }) => entries(await sh(`find "$1/" -mindepth 1 -maxdepth 1 ${PRINT}`, path)),
 		realpath: async ({ path }) => (await sh('realpath -ez "$1"', path)).slice(0, -1),
-		read: async ({ path, offset, length }) => Buffer.from(await sh(`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none | base64 -w0`, path, `${offset}`, `${length}`), "base64"),
+		read: async ({ path, offset, length }) => Buffer.from(await sh(`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none | base64 -w0`, path, `${offset}`, `${Math.min(length, PART)}`), "base64"),
 		write: ({ path }, data) => put(">", path, data),
 		append: ({ path }, data) => put(">>", path, data),
 		truncate: ({ path, size }) => sh('file=$(realpath -e "$1"); truncate -s "$2" "$file"', path, `${size}`),

@@ -1,6 +1,6 @@
 // One computer is one Rivet actor. It starts agentOS or a Linux container when it wakes, and stops it when it sleeps.
 import type { FileInfo } from "@earendil-works/pi-durable/env";
-import { actor } from "rivetkit";
+import { actor, type ActorContext } from "rivetkit";
 import { db, type RawAccess } from "rivetkit/db";
 import { TABLES } from "./disk.ts";
 import { ComputerError } from "./client.ts";
@@ -10,19 +10,24 @@ import { ALIVE, EXIT, FAILED, FALLING_ASLEEP, frame, unpack } from "./wire.ts";
 
 const UNREAD_MAX = 64 * 1024 * 1024; // bytes of output that nobody has read
 
+type Vars = { machine?: Promise<Machine>; stopping?: "to sleep" | "for good" };
+type Context = ActorContext<unknown, unknown, unknown, Vars, unknown, typeof database>;
+
+const database = db({
+	onMigrate: async (tables) => {
+		await tables.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, at INTEGER)"); // the commands of the last hour
+		for (const table of [...TABLES, CONTAINER_TABLE]) await tables.execute(table);
+	},
+});
+
 export const computer = actor({
 	options: {
 		sleepTimeout: Number(process.env.COMPUTER_SLEEP_MS ?? 30_000),
 		sleepGracePeriod: 60_000, // saving the files at sleep may take a while
 		actionTimeout: 300_000, // and so may the start; this is how long Rivet waits for an answer
 	},
-	db: db({
-		onMigrate: async (tables) => {
-			await tables.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, at INTEGER)");
-			for (const table of [...TABLES, CONTAINER_TABLE]) await tables.execute(table);
-		},
-	}),
-	createVars: (): { machine?: Promise<Machine>; stopping?: "to sleep" | "for good" } => ({}),
+	db: database,
+	createVars: (): Vars => ({}),
 	async onSleep(c) {
 		c.vars.stopping = "to sleep";
 		const machine = await c.vars.machine?.catch(() => {});
@@ -36,7 +41,8 @@ export const computer = actor({
 		await (await c.vars.machine?.catch(() => {}))?.stop();
 	},
 	actions: {
-		/** Not in `onDestroy`: Rivet deletes the actor even if that fails, and then Roam would not try again. */
+		/** An action, because a chat can send any `op` below, but call no action. Not in `onDestroy`: Rivet deletes the actor
+		 * even if that fails, and then Roam would not try again. */
 		async delete(c) {
 			c.vars.stopping = "for good";
 			try {
@@ -50,6 +56,7 @@ export const computer = actor({
 		},
 	},
 
+	/** All other calls. Not actions, because files are raw bytes and a command's output is a stream. */
 	async onRequest(c, request) {
 		const op = new URL(request.url).searchParams.get("op")!;
 		try {
@@ -70,14 +77,14 @@ export const computer = actor({
 
 /** Rivet sometimes still hands us a call while the computer falls asleep. Nothing was done yet, so host-process.ts makes the
  * call again, which wakes the computer. For one that is being deleted it must not: Rivet would make a new one. */
-function refuse(c: any): Response {
+function refuse(c: Context): Response {
 	if (c.vars.stopping === "for good") throw new ComputerError("not_found", "This computer is being deleted");
 	return Response.json({ code: FALLING_ASLEEP }, { status: 400 });
 }
 
 /** The first call starts the machine, and after a failed start the next one tries again. Not in `createVars`: if that
  * fails or takes too long, Rivet starts the actor again and again, and no call gets an answer. */
-function started(c: any): Promise<Machine> {
+function started(c: Context): Promise<Machine> {
 	const start = async () => ((await isLinux(c.db)) ? startLinux(c) : startAgentOs(c.db));
 	return c.vars.machine ??= start().catch((error) => {
 		c.vars.machine = undefined;
@@ -100,7 +107,7 @@ function tellable(error: unknown): ComputerError {
 }
 
 /** Runs a command. The answer is its output while it runs, and at the end its exit code. */
-async function run(c: any, machine: Machine, { id, ...program }: Program & { id: string }): Promise<Response> {
+async function run(c: Context, machine: Machine, { id, ...program }: Program & { id: string }): Promise<Response> {
 	const { kind } = (await machine.call("stat", { path: program.cwd, follow: true }, new Uint8Array())) as FileInfo;
 	if (kind !== "directory") throw new ComputerError("not_directory", `Not a folder: ${program.cwd}`);
 	if (c.vars.stopping) return refuse(c);

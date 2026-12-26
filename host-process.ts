@@ -1,4 +1,5 @@
 // Runs computer/host.ts beside Roam's server: started when a computer is first needed, and again if it stopped.
+// A program of its own, because it sets the environment Rivet reads, and ends itself when Rivet's engine is lost.
 import { type ChildProcess, fork } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout } from "node:timers/promises";
@@ -7,8 +8,7 @@ import { type Client, createClient } from "rivetkit/client";
 import type { computer } from "./computer/actor.ts";
 import type { Send } from "./computer/client.ts";
 import { FALLING_ASLEEP } from "./computer/wire.ts";
-
-export type State = "awake" | "asleep" | "starting" | "new" | "unknown";
+import type { State } from "./contract.ts";
 
 // Calls that can be sent again without harm: they change nothing, or the actor knows the command already.
 const REPEATABLE = ["stat", "list", "realpath", "read", "run"];
@@ -27,7 +27,7 @@ const MAYBE_DONE = "request_outcome_unknown";
 export class HostProcess {
 	#program: string;
 	#storage: string;
-	child: ChildProcess | undefined;
+	child: ChildProcess | undefined; // the tests kill it
 	#rivet: Promise<Rivet> | undefined;
 	#broken = false; // the last start failed
 	#stopped = false;
@@ -46,7 +46,8 @@ export class HostProcess {
 			child.once("message", ({ problem, endpoint, token }: any) => {
 				if (problem) return reject(new Problem(problem));
 				this.#broken = false;
-				resolve({ endpoint, token, client: createClient({ endpoint, token }) });
+				// Without the names, it would take RIVET_NAMESPACE and RIVET_POOL, which are somebody's own.
+				resolve({ endpoint, token, client: createClient({ endpoint, token, namespace: "default", poolName: "default" }) });
 			});
 			child.once("error", reject);
 			child.once("exit", () => {
@@ -123,4 +124,3 @@ export class HostProcess {
 		return actors.find((actor: any) => actor.destroy_ts == null);
 	}
 }
-

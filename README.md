@@ -1,7 +1,7 @@
 # Rivet computer
 
-A plugin for [Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam). It gives the agent a small computer of its own, which is a Rivet actor, instead of your laptop.
-The computer sleeps when nobody uses it. The next message wakes it, and its files are still there.
+A plugin for [Pi Roam](https://www.npmjs.com/package/@earendil-works/pi-roam). The agent works on a small computer of its own instead of on your laptop. That computer is a Rivet actor:
+it sleeps when nobody uses it, the next message wakes it, and its files are still there.
 
 [![A skeleton in a space suit at a small computer, next to a planet with a bleeding ring](demo/film.png)](demo/film.mp4)
 
@@ -17,7 +17,7 @@ This is a rough version that shows the idea. Tested on an Apple silicon Mac with
 
 ## Try it
 
-You need Pi Roam 1.11 and Node 26.15.1 or newer. Rivet runs locally without an account. Pi Roam still needs a model.
+You need Pi Roam 1.11 and Node 26.15.1 or newer. The plugin runs Rivet on your machine, without an account; it can't use Rivet Cloud. Pi Roam still needs a model.
 
 ```sh
 npm ci --ignore-scripts                          # in this folder
@@ -70,16 +70,16 @@ Read it in this order:
 
 | File | What it does |
 | --- | --- |
-| `computer/actor.ts` | The computer: one Rivet actor that answers file and command calls. |
+| `computer/actor.ts`, `wire.ts` | The computer: one Rivet actor that answers file and command calls, and what such a call looks like. |
 | `computer/disk.ts` | Keeps the home folder in the actor's own SQLite database. Every change is saved before the call is answered. |
 | `computer/machine.ts`, `files.ts`, `tools.ts` | Start agentOS; read and change its files; add git, curl and ripgrep. |
 | `computer/linux.ts` | The same for a Linux computer. |
 | `computer/host.ts` | The program that runs Rivet. |
-| `host-process.ts` | Starts that program from Roam's server, and again if it stops. |
+| `host-process.ts` | Starts that program from Roam's server, and again if it stops. If Rivet crashes, Roam goes on. |
 | `computer/client.ts` | What a computer can do, and how to ask it. |
 | `relay.ts` | Carries a chat's calls to Roam's server, which checks that its agent may work on the computer. |
 | `env.ts` | Pi's way of using a machine (`ExecutionEnv`), on a computer. |
-| `server.ts`, `worker.ts`, `web.tsx` | What Pi Roam loads: on its server, in each chat, and on the page. |
+| `contract.ts`, `server.ts`, `worker.ts`, `web.tsx` | What Pi Roam loads: on its server, in each chat, and on the page. `contract.ts` is what these share. |
 
 **Why not Rivet's own agentOS actor?** It would be the better base, but it runs only on Linux, and Pi Roam mostly runs on laptops. This plugin runs the agentOS library inside an ordinary actor instead, and saves the files itself.
 
@@ -95,22 +95,22 @@ This is about the usual agentOS computer. Measured on an M-series Mac with a sma
 | Writing a file of 6 MB | 0.4 to 1 s |
 | After `kill -9` of Rivet, until it works again | 6 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
-- **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Of long output, the first 4 MB are kept in `~/.pi/output`, for the last 20 commands that had it. That is up to 80 MB of the computer's 1 GB.
-- **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.
+- **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Long output is kept there too, in `~/.pi/output`: the first 4 MB of each, for the last 20 commands that had it.
+- **It sleeps after 30 seconds without work**, or after `COMPUTER_SLEEP_MS`. A running command keeps it awake. Programs started with `&` end with their command.
 - **A crash can lose the command that was running.** The chat is told, and the command is not run a second time. Right after a crash, reads and commands wait up to a minute for Rivet. A change to a file may fail at once; then it can be tried again. A command's success is told only when its files are saved.
+- **On macOS, Rivet's engine goes on if its host is killed.** `computer/host.ts` finds it with `ps` at the next start, and ends it.
 - **When Pi Roam stops, a computer has 30 seconds to save** what a running command changed. Rivet sets this limit.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
 - **Everyone who may use a computer shares its files.**
+- **Rivet's data is in one folder**, `rivet.computer` in Pi Roam's data folder, with the computers' files and the token. Rivet needs 4 GiB of free disk space to start, and can take 2.5 times the size of the files.
 - **Deleting a computer deletes its actor.** Traces of its files can stay in Rivet's storage for a while, until Rivet cleans up.
 
 ## agentOS limits
 
-- It needs 4 GiB of free disk space to start. A computer holds at most 1 GB, and Rivet's own data can take 2.5 times the size of the files.
-- Many files make it slower: with 600 MB, waking took 26 s. Writing that much in one command can overload Rivet; then the chat is told that the files were not saved.
+- A computer holds at most 1 GB. Many files make it slower: with 600 MB, waking took 26 s. Writing that much in one command can overload Rivet; then the chat is told that the files were not saved.
 - Not working: programs made for Linux, terminals in the page, web servers and MCP servers on the computer, programs with native parts (Vite, esbuild), `npm init`, and `npx <tool>` for a tool installed in the folder (use `node node_modules/<tool>/…`).
 - A Node program that writes a whole file through a symbolic link (`fs.writeFileSync`) changes nothing in the home folder and gets no error. This is a bug of agentOS. Pi's own tools write to the file behind the link.
 - It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, `_sidecarClient.pwrite` in `computer/files.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
-- On macOS, Rivet's engine goes on if its host is killed. `computer/host.ts` looks for it with `ps` and ends it at the next start.
 
 ## Tests
 
@@ -130,5 +130,4 @@ node demo/record.ts my-take "Try out …" "…"   # records a chat there with GP
 node demo/roam.ts remove   # deletes that Pi Roam, with its sign-in; containers of Linux computers stay in Docker
 COMPUTER_IMAGE=rivet-computer-linux node demo/rehearse.ts    # tries the recorder with a scripted model
 COMPUTER_IMAGE=rivet-computer-linux node demo/try-blood.ts   # scripted Blood run, without a model
-npm run demo           # makes demo/demo.mp4 from its recording, which is too big for git (1.3 GB in demo/takes/bald)
 ```

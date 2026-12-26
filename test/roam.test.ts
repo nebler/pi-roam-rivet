@@ -112,6 +112,7 @@ test("a command can be stopped while it is still being sent", async () => {
 	let sent: AbortSignal | undefined;
 	const { methods } = answerRelay((_op, _body, signal) => { sent = signal; return new Promise(() => {}); });
 	void methods.call({ op: "run", body: new Uint8Array(), stream: "s" }, context as never);
+	await assert.rejects(methods.call({ op: "stat", body: new Uint8Array(), stream: "s" }, context as never), /in use/, "a second call can't hide the first");
 	await methods.stop({ stream: "s" }, context as never);
 	assert.equal(sent?.aborted, true);
 });

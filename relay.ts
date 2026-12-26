@@ -20,6 +20,7 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 	return {
 		methods: {
 			async call({ op, body, stream }, context) {
+				if (streams.has(stream)) throw new Error("This stream is in use"); // or `stop` and `close` would lose its command
 				const command = new AbortController();
 				streams.set(stream, { command }); // already now, so that `stop` and `close` find it
 				return whileWanted(context, command, async () => {

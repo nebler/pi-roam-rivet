@@ -1,6 +1,6 @@
 // The computer on the page: how one is made, its settings, and under each chat whether it is awake.
 import { Stack, Text } from "@earendil-works/elanor-react";
-import { defineFacet, type SessionId, type Static, Translations } from "@earendil-works/pi-roam/v1";
+import { defineFacet, type SessionId, Translations } from "@earendil-works/pi-roam/v1";
 import { ComputerIcon, type MakeProps, RowList, RowNote, type ThingSettingsProps, thingPage, useMakeState, useMessages, useThing, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { MachineSettingsExtras } from "@earendil-works/pi-roam/v1/web/environments";
 import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -28,7 +28,7 @@ function Make({ onState }: MakeProps<Record<string, never>>) {
 	const { t } = useMessages(messages);
 	useMakeState(onState, () => ({ kind: "ready", input: {} }), []);
 	return (
-		<Stack align="stretch" data-rivet-make gap="small">
+		<Stack align="stretch" gap="small">
 			<Text>{t("makeWhat")}</Text>
 			<Text>{t("makeSleep")}</Text>
 			<RowNote>{t("makeAccess")}</RowNote>
@@ -41,7 +41,7 @@ function Settings({ held, workspace, thing, readOnly }: ThingSettingsProps<typeo
 	const state = held.data.computer;
 	return (
 		<>
-			<Stack align="stretch" data-rivet-computer={state} gap="small">
+			<Stack align="stretch" gap="small">
 				<RowList>
 					<ValueRow label={t("state")} control={<Dot state={state} words={t(state)} />} />
 				</RowList>
@@ -72,9 +72,7 @@ function SessionState({ session, conversation }: { session: SessionId; conversat
 	);
 }
 
-type StateName = Static<typeof State>;
-
-const COLOR: Record<StateName, string> = {
+const COLOR: Record<State, string> = {
 	awake: "var(--semantic-color-background-fill-primary-positive)",
 	starting: "var(--semantic-color-background-fill-primary-warning)",
 	asleep: "var(--semantic-color-icon-secondary)",
@@ -83,7 +81,7 @@ const COLOR: Record<StateName, string> = {
 };
 
 /** Filled while the computer is awake, hollow while it sleeps. */
-function Dot({ state, words }: { state: StateName; words: string }) {
+function Dot({ state, words }: { state: State; words: string }) {
 	const hollow = state === "asleep" || state === "new";
 	return (
 		<Stack align="center" direction="row" gap="xSmall">

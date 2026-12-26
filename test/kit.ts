@@ -27,6 +27,7 @@ export const addressOf = (folder: string): string => JSON.parse(readFileSync(joi
 export async function world(sleepMs: number) {
 	const folder = mkdtempSync(join(tmpdir(), "rivet-computer-"));
 	process.env.COMPUTER_SLEEP_MS = String(sleepMs);
+	Object.assign(process.env, { RIVET_ENDPOINT: "http://127.0.0.1:1", RIVET_NAMESPACE: "other", RIVET_POOL: "other" }); // somebody's own, not for us
 	const start = () => new HostProcess(join(import.meta.dirname, "../computer/host.ts"), folder);
 	let host = start();
 	/** The host names no folder in its command, but the engine it starts does. */
@@ -71,17 +72,17 @@ export function newContainers() {
 	const bin = mkdtempSync(join(tmpdir(), "rivet-docker-"));
 	const label = `rivet-test=${crypto.randomUUID()}`;
 	writeFileSync(join(bin, "docker"), `#!/bin/sh
-export PATH="$RIVET_TEST_PATH"
+export PATH="$PATH_FOR_TEST"
 if [ "$1" = run ]; then shift; exec docker run --label "${label}" "$@"; fi
 exec docker "$@"
 `, { mode: 0o700 });
-	process.env.RIVET_TEST_PATH = path;
+	process.env.PATH_FOR_TEST = path;
 	process.env.PATH = `${bin}:${path}`;
 	const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" });
 	const list = () => docker("ps", "--all", "--quiet", "--filter", `label=${label}`).split("\n").filter(Boolean);
 	return { list, remove() {
 		process.env.PATH = path;
-		delete process.env.RIVET_TEST_PATH;
+		delete process.env.PATH_FOR_TEST;
 		rmSync(bin, { recursive: true, force: true });
 		for (const id of list()) docker("rm", "--force", id);
 	} };

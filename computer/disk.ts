@@ -54,7 +54,7 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 	}
 
 	/** Everything changed before this call is kept once it returns. */
-	async function save(): Promise<void> {
+	async function trySave(): Promise<void> {
 		index ??= new DatabaseSync(indexFile);
 		await flush();
 		let blocks: string[], bytes: Uint8Array;
@@ -107,7 +107,7 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 			for (let tries = 1; ; tries++) {
 				try {
 					mkdirSync(held);
-					return await save();
+					return await trySave();
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ENOENT" || tries === 10) throw error;
 					await setTimeout(tries * 50);
