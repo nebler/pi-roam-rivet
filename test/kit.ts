@@ -55,6 +55,7 @@ export async function world(sleepMs: number) {
 		},
 		async end() {
 			await host.stop();
+			await until("Rivet's engine has ended", () => engines().length === 0, 10_000).catch(() => {});
 			const left = engines();
 			for (const pid of left) process.kill(Number(pid), "SIGKILL");
 			rmSync(folder, { recursive: true, force: true });

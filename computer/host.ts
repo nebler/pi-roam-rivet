@@ -30,8 +30,11 @@ process.env.RIVET__AUTH__ADMIN_TOKEN = token;
 
 // Rivet's data is kept by a program of its own, the engine. On macOS it lives on if its host was killed, and then nobody
 // would ever stop it. So we end it, and start a new one. If its host is only slow to stop, we wait for both.
-for (let signalled = false; process.platform === "darwin" && process.connected !== false; await setTimeout(200)) {
-	const programs = execFileSync("ps", ["-axwwo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 2 ** 26 }).split("\n");
+const exitIfAlone = () => { if (process.connected === false) process.exit(); }; // the plugin is gone
+for (let signalled = false; process.platform === "darwin"; await setTimeout(200)) {
+	exitIfAlone(); // before the folders below are emptied: the first host may still save
+	const env = { ...process.env, LC_ALL: "en_US.UTF-8" }; // else `ps` garbles a letter like ü in our folder's name
+	const programs = execFileSync("ps", ["-axwwo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 2 ** 26, env }).split("\n");
 	const engine = programs.find((line) => line.includes(`rivet-engine --config ${process.env.RIVETKIT_STORAGE_PATH}/`));
 	if (!engine) break;
 	const [pid, parent] = engine.trim().split(/\s+/).map(Number) as [number, number];
@@ -74,7 +77,7 @@ let stopping: Promise<void> | undefined;
 /** Puts the computers to sleep, and ends the engine. */
 const stop = () => { stopping ??= registry.shutdown().then(() => process.exit()); };
 for (const event of ["disconnect", "SIGINT", "SIGTERM"]) process.on(event, stop); // disconnect: the plugin is gone
-if (process.connected === false) process.exit(); // already
+exitIfAlone();
 
 await registry.startAndWait().catch((error) => stopping ?? Promise.reject(error));
 // The first time, these two download about 200 MB. Better now than during the first command.

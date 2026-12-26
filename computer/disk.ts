@@ -8,7 +8,7 @@
 // The index is cut into pieces, also named by their hash. A save first adds the new blocks and pieces, which nothing uses
 // yet, and then changes one row: the list of pieces. Whenever we are killed, the last complete save is what counts.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
@@ -27,6 +27,7 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 	const indexFile = join(folder, "index.sqlite");
 	const blockFile = (key: string) => join(folder, "blocks", key.slice(0, 2), key.slice(2)); // where agentOS looks
 	mkdirSync(join(folder, "blocks"), { recursive: true });
+	const held = join(folder, "held"); // the blocks that a save still has to read
 
 	const saved = new Set((await db.execute<{ key: string }>("SELECT key FROM pieces")).map((row) => row.key));
 	const [row] = await db.execute<{ pieces: string }>("SELECT pieces FROM disk");
@@ -60,6 +61,8 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 		index.exec("BEGIN"); // both reads see the same moment, while programs go on writing
 		try {
 			blocks = blocksIn(index);
+			// If a program replaces a file, agentOS deletes its old blocks. Under a second name they stay until we have read them.
+			for (const key of blocks) if (!saved.has(key)) linkSync(blockFile(key), join(held, key));
 			bytes = index.serialize();
 		} finally {
 			index.exec("COMMIT");
@@ -73,20 +76,19 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 			pieces.push(key);
 			wanted.set(key, () => piece);
 		}
-		for (const key of blocks) wanted.set(key, () => readFileSync(blockFile(key)));
+		for (const key of blocks) wanted.set(key, () => readFileSync(join(held, key)));
 
 		const missing = [...wanted.keys()].filter((key) => !saved.has(key));
 		const unused = [...saved].filter((key) => !wanted.has(key));
 		do {
-			const batch: string[] = [];
+			const batch = new Map<string, Uint8Array>();
+			for (let size = 0; size < BATCH && missing.length > 0; ) {
+				const key = missing.pop()!;
+				batch.set(key, wanted.get(key)!());
+				size += batch.get(key)!.length;
+			}
 			await db.transaction(async (tx) => {
-				for (let size = 0; size < BATCH && missing.length > 0; ) {
-					const key = missing.pop()!;
-					const data = wanted.get(key)!();
-					await tx.execute("INSERT OR IGNORE INTO pieces VALUES (?, ?)", key, data);
-					batch.push(key);
-					size += data.length;
-				}
+				for (const [key, data] of batch) await tx.execute("INSERT OR IGNORE INTO pieces VALUES (?, ?)", key, data);
 				if (missing.length > 0) return;
 				await tx.execute("INSERT OR REPLACE INTO disk VALUES (1, ?)", JSON.stringify(pieces));
 				for (const key of unused) {
@@ -94,20 +96,23 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 					await tx.execute("DELETE FROM pieces WHERE key = ?", key);
 				}
 			});
-			for (const key of batch) saved.add(key); // only now: a transaction that fails keeps none of them
+			for (const key of batch.keys()) saved.add(key); // only now: a transaction that fails keeps none of them
 		} while (missing.length > 0);
 	}
 
 	return {
 		isNew: !row,
-		/** A program may change a file between our look at the index and at its blocks. Then we look again, a little later. */
+		/** A block may be deleted in the moment between our look at the index and its second name. Then we look again, a little later. */
 		async save(): Promise<void> {
 			for (let tries = 1; ; tries++) {
 				try {
+					mkdirSync(held);
 					return await save();
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ENOENT" || tries === 10) throw error;
 					await setTimeout(tries * 50);
+				} finally {
+					rmSync(held, { recursive: true, force: true });
 				}
 			}
 		},

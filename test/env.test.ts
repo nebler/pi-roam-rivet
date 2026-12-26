@@ -148,7 +148,7 @@ test("a big file is read part by part, and only when somebody wants it", () => w
 	const start = Date.now(), reader = getOrThrow(await env.openBinaryReader("empty", undefined, ctx));
 	assert.equal(getOrThrow(await reader.info(ctx)).size, 300 * 1024 ** 2);
 	assert.deepEqual(getOrThrow(await reader.read(200_000_000, 3, ctx)), new Uint8Array(3));
-	assert.ok(Date.now() - start < 5000);
+	assert.ok(Date.now() - start < 1000);
 	await reader.close(ctx);
 	assert.equal(errorCode(await reader.info(ctx)), "invalid");
 	assert.ok((await computer.read("/dev/zero")).length <= PART, "a file without an end");

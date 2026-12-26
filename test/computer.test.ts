@@ -81,6 +81,8 @@ part("files", 5000, async (w) => {
 	await assert.rejects(c.remove(`${HOME}/a`, {}), code("invalid"));
 	await c.remove(`${HOME}/a`, { recursive: true });
 	await c.remove(`${HOME}/a`, { force: true });
+	await c.write("/tmp/x", Buffer.from("x"));
+	await assert.rejects(c.rename("/tmp/x", `${HOME}/x`), code("not_supported"));
 
 	await run(c, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 3000; i++) fs.writeFileSync('many/' + i, '')"]);
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
@@ -170,7 +172,10 @@ part("restart", 60_000, async (w) => {
 	running.catch(() => {});
 	await until("written", () => c.stat(`${HOME}/written`, false).then(() => true, () => false));
 	const stopped = w.restart();
-	assert.equal((await c.list(HOME)).length, 1001, "the next Rivet waits until the first has saved");
+	await w.state("r"); // starts the second one, which is stopped again while it waits for the first
+	await wait(500);
+	void w.restart();
+	assert.equal((await c.list(HOME)).length, 1001, "the third Rivet waits until the first has saved");
 	await stopped;
 	await assert.rejects(running);
 });

@@ -110,7 +110,7 @@ function entry(path: string, found: any): FileInfo {
 
 const CODES: Record<string, FileErrorCode> = {
 	ENOENT: "not_found", ENOTDIR: "not_directory", EISDIR: "is_directory", EACCES: "permission_denied", EPERM: "permission_denied",
-	EROFS: "permission_denied", EEXIST: "invalid", ENOTEMPTY: "invalid", EINVAL: "invalid", ELOOP: "invalid", ENOSYS: "not_supported",
+	EROFS: "permission_denied", EEXIST: "invalid", ENOTEMPTY: "invalid", EINVAL: "invalid", ELOOP: "invalid", ENOSYS: "not_supported", EXDEV: "not_supported",
 };
 
 /** agentOS puts the POSIX name into the message. An error without one stays as it is, and actor.ts keeps it from the chat. */

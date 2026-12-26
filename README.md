@@ -85,19 +85,20 @@ Read it in this order:
 
 ## How it behaves
 
-This is about the usual agentOS computer. Measured on a busy M-series Mac, with a small home folder:
+This is about the usual agentOS computer. Measured on an M-series Mac with a small home folder; the longer times are from when the Mac was very busy:
 
 | | |
 | --- | --- |
-| First command on a new computer, with Rivet's start | 7 to 8 s |
+| First command on a new computer, with Rivet's start | 3 to 8 s |
 | A command while it is awake | 0.06 s |
-| A command while it sleeps, with waking up | 0.5 to 0.6 s |
-| Writing a file of 6 MB | 1 s |
+| A command while it sleeps, with waking up | 0.2 to 0.6 s |
+| Writing a file of 6 MB | 0.4 to 1 s |
 | After `kill -9` of Rivet, until it works again | 6 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
 - **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Of long output, the first 4 MB are kept in `~/.pi/output`, for the last 20 commands that had it. That is up to 80 MB of the computer's 1 GB.
 - **It sleeps after 30 seconds without work.** A running command keeps it awake. Programs started with `&` end with their command.
 - **A crash can lose the command that was running.** The chat is told, and the command is not run a second time. Right after a crash, reads and commands wait up to a minute for Rivet. A change to a file may fail at once; then it can be tried again. A command's success is told only when its files are saved.
+- **When Pi Roam stops, a computer has 30 seconds to save** what a running command changed. Rivet sets this limit.
 - **Rivet's token stays in Roam's server.** Chats never see it. Roam checks every call, and taking a computer away from a chat stops what runs.
 - **Everyone who may use a computer shares its files.**
 - **Deleting a computer deletes its actor.** Traces of its files can stay in Rivet's storage for a while, until Rivet cleans up.

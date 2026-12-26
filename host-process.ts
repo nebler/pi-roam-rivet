@@ -19,8 +19,8 @@ type Rivet = { endpoint: string; token: string; client: Client<Registry<{ comput
 /** Something the person can do something about, so the chat is told. */
 class Problem extends Error {}
 
-/** The computer was falling asleep and did nothing with the call. The second is what Rivet itself says. */
-const NOT_DONE = [FALLING_ASLEEP, "actor_stopped_while_waiting"];
+/** The computer was falling asleep, or Rivet had just crashed, and nothing was done with the call. All but the first are Rivet's own words. */
+const NOT_DONE = [FALLING_ASLEEP, "actor_stopped_while_waiting", "no_nodes"];
 /** Rivet's word for a crash in the middle of a call. */
 const MAYBE_DONE = "request_outcome_unknown";
 
@@ -57,7 +57,7 @@ export class HostProcess {
 		return this.#rivet;
 	}
 
-	/** Rivet has ended, and every computer is saved, when this is done. */
+	/** Rivet has ended, and every computer is saved, when this is done. Rivet gives a computer 30 seconds for it. */
 	async stop(): Promise<void> {
 		this.#stopped = true;
 		if (!this.child?.connected) return;
