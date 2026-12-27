@@ -82,6 +82,16 @@ part("a broken helper", 10_000, async (c) => { // the program in the container t
 	await assert.rejects(text(c, "file"), code("unknown"), "no more than 64 MB are taken");
 	assert.equal(await text(c, "file"), "kept");
 	await flood;
+
+	// Its parts are killed at random, as when memory runs out.
+	const killer = run(c, "for end in $(seq 300); do kill -9 $(pgrep -f '^bash -c.*[r]ead -r -d' | tail -n +2 | shuf -n 1) 2>/dev/null; sleep 0.01; done");
+	let isOver = false, failed = 0;
+	void killer.finally(() => { isOver = true; });
+	const saved: number[] = [], data = (n: number) => Buffer.alloc(PART, `${n} `);
+	for (let n = 0; !isOver; n++) await c.append(`${HOME}/part${n}`, data(n)).then(() => saved.push(n), () => failed++);
+	for (const n of saved) assert.equal(Buffer.compare(await c.read(`${HOME}/part${n}`), data(n)), 0, `file ${n} is whole`);
+	console.log(`# ${saved.length} saved, ${failed} failed`);
+	assert.ok(failed > 0);
 });
 
 part("reads beside writes", 10_000, async (c) => {

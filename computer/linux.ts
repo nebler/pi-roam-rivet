@@ -50,7 +50,7 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 			helper = undefined; // the next call starts another
 			throw error;
 		});
-		if (code === 124 || code === 137) throw new ComputerError("unknown", `Not done after ${FILE_CALL_S} seconds`);
+		if (code === 124 || code === 137) throw new ComputerError("unknown", `Killed, or not done after ${FILE_CALL_S} seconds`);
 		if (code === 0) return output;
 		const message = output.subarray(output.lastIndexOf(0) + 1).toString().trim();
 		throw new ComputerError(codeOf(message), message);
@@ -111,29 +111,31 @@ function startHelper(container: string) {
 	};
 }
 
-// A body that isn't whole is not used: it would write half a file. Errors come after a zero byte, and only if the script fails.
+// A body that isn't whole is not used, and if any part is killed the call fails: else half a file could count as saved. Errors come after a zero byte, and only if the script fails.
 const HELPER = `
+set -o pipefail
 while IFS= read -r -d '' size && IFS= read -r -d '' script; do
 	body=$(head -c "$size")
 	[ "\${#body}" = "$size" ] || exit
 	(
-		errors=$(printf %s "$body" | timeout -k 1 ${FILE_CALL_S} bash -c "$script" 2>&1 >&3 3>&-)
+		errors=$(timeout -k 1 ${FILE_CALL_S} bash -c "$script" <<< "$body" 2>&1 >&3 3>&-)
 		code=$?
 		[ $code = 0 ] || printf '\\0%s' "$errors"
 		exit $code
 	) 3>&1 | base64 -w0
-	echo " \${PIPESTATUS[0]}"
+	echo " $?"
 done`;
 
 async function* linesOf(stream: AsyncIterable<Buffer>): AsyncGenerator<string> {
-	let parts: Buffer[] = [], size = 0;
+	const parts: Buffer[] = [];
+	let size = 0;
 	for await (const part of stream) {
 		parts.push(part);
 		size += part.length;
 		if (size > ANSWER_MAX) return;
 		if (part.at(-1) !== 10) continue;
-		yield Buffer.concat(parts).toString();
-		[parts, size] = [[], 0];
+		size = 0;
+		yield Buffer.concat(parts.splice(0)).toString();
 	}
 }
 
