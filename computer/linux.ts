@@ -28,15 +28,16 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		await findImage(image);
 	}
 	const id = row?.id ?? (await provider.create(c));
-	const sandbox = await provider.connect(c, id);
-	if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
+	let sandbox: Awaited<ReturnType<NonNullable<typeof provider.connect>>>;
 	try {
+		sandbox = await provider.connect(c, id);
+		if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
 		await fence(id);
+		if (!row) await c.db.execute("INSERT INTO container VALUES (?)", id); // only now: an image that doesn't work is not kept
 	} catch (error) {
 		await (row ? provider.suspend! : provider.destroy!)(c, id);
 		throw error;
 	}
-	if (!row) await c.db.execute("INSERT INTO container VALUES (?)", id); // only now: an image that doesn't work is not kept
 
 	/** Runs a small script in the container and gives its output. */
 	const sh = async (script: string, ...args: string[]): Promise<string> => {

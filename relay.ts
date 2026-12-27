@@ -25,9 +25,11 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 				streams.set(stream, { command }); // already now, so that `stop` and `close` find it
 				return whileWanted(context, command, async () => {
 					const response = await send(op, body, command.signal);
+					command.signal.throwIfAborted(); // after `stop`, the stream's name may belong to another command
 					let answer = response.body!;
 					if (op !== "run" || !response.ok) {
 						const whole = await response.blob();
+						command.signal.throwIfAborted();
 						if (whole.size <= PART) {
 							streams.delete(stream);
 							return { ok: response.ok, body: await whole.bytes() };
@@ -42,6 +44,7 @@ export function answerRelay(send: Send): { methods: Implementation<typeof Relay>
 				const found = streams.get(stream);
 				if (!found?.reader) return {};
 				const { done, value } = await whileWanted(context, found.command, () => found.reader!.read());
+				found.command.signal.throwIfAborted();
 				if (!done) return { chunk: value };
 				streams.delete(stream);
 				return {};

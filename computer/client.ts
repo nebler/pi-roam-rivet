@@ -4,7 +4,7 @@ import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
 import { ERR, EXIT, FAILED, frames, OUT, pack } from "./wire.ts";
 
 export const HOME = "/home/agentos"; // the only folder that is kept while a computer sleeps
-export const PART = 256 * 1024; // bigger files travel in parts of this size; Roam drops a connection over 1 MB in one message
+export const PART = 768 * 1024; // bigger files travel in parts of this size; Roam drops a connection over 1 MB in one message
 
 export class ComputerError extends Error {
 	readonly code: FileErrorCode;
@@ -77,7 +77,9 @@ export function openComputer(send: Send) {
 		/** Makes missing parent folders. A big file is sent under another name first, so the old one is replaced whole or not at all. */
 		async write(path: string, data: Uint8Array, signal?: AbortSignal): Promise<void> {
 			if (data.length <= PART) return ask("write", { path }, signal, data);
-			const there = await computer.stat(path, false, signal).catch(() => {}); // or a new file
+			const there = await computer.stat(path, false, signal).catch((error) => {
+				if (error.code !== "not_found") throw error;
+			});
 			if (there?.kind === "directory") throw new ComputerError("is_directory", `Is a folder: ${path}`);
 			const target = there?.kind === "symlink" ? await computer.realpath(path, signal) : path; // a link stays a link
 			const unfinished = `${target}.${crypto.randomUUID()}.part`;

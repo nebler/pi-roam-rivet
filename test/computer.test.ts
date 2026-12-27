@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { type Computer, HOME, openComputer, PART } from "../computer/client.ts";
+import { reads } from "../computer/files.ts";
 import { startAgentOs } from "../computer/machine.ts";
 import { unpack } from "../computer/wire.ts";
 import { HostProcess } from "../host-process.ts";
@@ -47,6 +48,26 @@ test("a file that is replaced while it is read is read again", async () => {
 test("an error of Rivet itself has no code that Pi knows", async () => {
 	const c = openComputer(async () => Response.json({ group: "actor", code: "invalid_key", message: "Too long" }, { status: 400 }));
 	await assert.rejects(c.list(HOME), code("unknown"));
+});
+
+test("a file is not replaced if we can't see what is there", async () => {
+	const asked: string[] = [];
+	const c = openComputer(async (op) => {
+		asked.push(op);
+		return Response.json({ code: "unknown", message: "No" }, { status: 400 });
+	});
+	await assert.rejects(c.write("/file", new Uint8Array(PART + 1)), code("unknown"));
+	assert.deepEqual(asked, ["stat"]);
+});
+
+test("one read gives at most a part", async () => {
+	const fs = { pread: async (_path: string, _offset: number, length: number) => length };
+	assert.equal(await reads.read!({ fs } as any, { path: "/file", offset: 0, length: PART + 1 }, new Uint8Array()), PART);
+});
+
+part("a call that was given up", 5000, async (w) => { // it must not make a computer: Roam tidies up after an upload, even if the computer was deleted
+	await assert.rejects(w.computer("gone").remove(`${HOME}/file`, { force: true }, AbortSignal.abort()));
+	assert.equal(await w.state("gone"), "new");
 });
 
 part("files", 5000, async (w) => {

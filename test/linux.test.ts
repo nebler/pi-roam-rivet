@@ -158,11 +158,14 @@ part("removal", 2000, async (c, w, container, containers) => {
 });
 
 part("a start that fails", 10_000, async (_c, w, first, containers) => {
-	const back = changeDocker((script) => script.replace('exec docker "$@"', '[ "$1" != update ] && exec docker "$@"'));
 	const c = w.computer("second");
-	await assert.rejects(c.list(HOME), /^ComputerError: The computer could not do this. Roam's log says why$/, "no details of this machine");
-	assert.deepEqual(containers(), [first], "its container is not kept");
-	back();
+	for (const step of ["exec", "update"]) {
+		const back = changeDocker((script) => script.replace('exec docker "$@"', `[ "$1" != ${step} ] && exec docker "$@"`));
+		await assert.rejects(c.list(HOME), /^ComputerError: The computer could not do this. Roam's log says why$/, "no details of this machine");
+		assert.deepEqual(containers(), [first], "its container is not kept");
+		await w.asleep("second"); // so nobody sees "awake"
+		back();
+	}
 	await c.list(HOME); // starts it again
 });
 

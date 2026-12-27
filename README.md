@@ -29,7 +29,7 @@ Pi Roam must not run from this folder's own `node_modules`: it refuses a plugin 
 Then, in Pi Roam:
 
 1. Coding → Settings → New here → Machines → Rivet computer → **Make**.
-2. In a new chat, choose *without a project* → *Choose a folder* → *Rivet computer*.
+2. In a new chat, choose *without a project* → *Choose a folder* → *Rivet computer*, wait until it shows `/home/agentos`, and choose that. (*Scratch folder* gives every chat a folder of its own on the same computer.)
 3. Ask for something. The line below the chat says whether the computer is awake.
 
 The plugin starts Rivet itself when a computer is first needed. The first start downloads about 200 MB into `~/.cache/agentos`: agentOS and its tools.
@@ -43,7 +43,7 @@ docker build -t rivet-computer-linux computer             # once, in this folder
 COMPUTER_IMAGE=rivet-computer-linux npx pi-roam restart   # where your Pi Roam is
 ```
 
-It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer gets its kind when it is first used, and keeps it. See `computer/linux.ts`.
+It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer gets its kind when it is first used, and keeps it: the ones you already have stay agentOS. Both look the same in Pi Roam, so give a new one a name that tells, such as "Linux". See `computer/linux.ts`.
 
 What is different:
 

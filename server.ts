@@ -81,9 +81,12 @@ export default defineFacet((host) => {
 			kind: RivetComputer.name,
 			// For Roam's own work on the computer, such as its Files panel.
 			async connect(machine) {
-				const env = computerEnv(openComputer(rivetHost.sendTo(machine)), { id: `rivet.computer:${machine}`, cwd: HOME });
+				const closed = new AbortController(); // a last call for a deleted computer would make a new one
+				const send = rivetHost.sendTo(machine);
+				const computer = openComputer((op, body, signal) => send(op, body, signal ? AbortSignal.any([signal, closed.signal]) : closed.signal));
+				const env = computerEnv(computer, { id: `rivet.computer:${machine}`, cwd: HOME });
 				const fetch = () => Promise.reject(new Error("Web requests from a Rivet computer aren't supported yet"));
-				return { host: { env, home: HOME as never, hidden: [], platform: "posix", uploads: UPLOADS, fetch }, close: () => {} };
+				return { host: { env, home: HOME as never, hidden: [], platform: "posix", uploads: UPLOADS, fetch }, close: () => closed.abort() };
 			},
 		});
 	});

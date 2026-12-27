@@ -110,9 +110,16 @@ test("deleting the computer deletes it in Rivet", { timeout: 60_000 }, async () 
 
 test("a command can be stopped while it is still being sent", async () => {
 	let sent: AbortSignal | undefined;
-	const { methods } = answerRelay((_op, _body, signal) => { sent = signal; return new Promise(() => {}); });
-	void methods.call({ op: "run", body: new Uint8Array(), stream: "s" }, context as never);
+	const answers: ((response: Response) => void)[] = [];
+	const { methods, close } = answerRelay((_op, _body, signal) => { sent = signal; return new Promise((answer) => { answers.push(answer); }); });
+	const first = methods.call({ op: "run", body: new Uint8Array(), stream: "s" }, context as never);
 	await assert.rejects(methods.call({ op: "stat", body: new Uint8Array(), stream: "s" }, context as never), /in use/, "a second call can't hide the first");
 	await methods.stop({ stream: "s" }, context as never);
 	assert.equal(sent?.aborted, true);
+
+	void methods.call({ op: "run", body: new Uint8Array(), stream: "s" }, context as never);
+	answers[0]!(new Response("late"));
+	await assert.rejects(first);
+	close();
+	assert.equal(sent?.aborted, true, "a late answer to the first doesn't hide the second");
 });
