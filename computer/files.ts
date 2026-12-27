@@ -1,6 +1,7 @@
 // Does the file calls of a computer: guest.js does them on the computer itself, as the user of its programs.
 import { readFileSync } from "node:fs";
-import type { FileErrorCode } from "@earendil-works/pi-durable/env";
+import { posix } from "node:path";
+import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
 import type { AgentOs } from "@rivet-dev/agentos";
 import { ComputerError, PART } from "./client.ts";
 
@@ -19,14 +20,29 @@ const DO_CALL = `(() => {
 
 export async function fileCall(vm: AgentOs, op: string, args: any, data?: Uint8Array): Promise<unknown> {
 	try {
-		if (op === "read") return await vm.filesystem.readFileRange(args.path, args.offset, Math.min(args.length, PART));
-		const inputs = { op, args: { ...args, ...(data && { data: Buffer.from(data).toString("base64") }) } };
-		const answer = await vm.javascript.evaluate<{ result: any; error?: string }>(DO_CALL, { format: "commonjs", inputs });
-		if (answer.outcome !== "succeeded") throw new Error(answer.error.message);
-		if (answer.value.error) throw new Error(answer.value.error);
-		return answer.value.result;
+		if (op === "read") return await vm.filesystem.readFileRange(posix.normalize(args.path), args.offset, Math.min(args.length, PART));
+		if (op === "list") return await list(vm, args.path);
+		const result = await onComputer(vm, op, { ...args, ...(data && { data: Buffer.from(data).toString("base64") }) });
+		return op === "stat" ? { ...result, path: args.path } : result;
 	} catch (error) {
 		throw asComputerError(error);
+	}
+}
+
+async function onComputer(vm: AgentOs, op: string, args: any): Promise<any> {
+	const answer = await vm.javascript.evaluate<{ result: any; error?: string }>(DO_CALL, { format: "commonjs", inputs: { op, args } });
+	if (answer.outcome !== "succeeded") throw new Error(answer.error.message);
+	if (answer.value.error) throw new Error(answer.value.error);
+	return answer.value.result;
+}
+
+async function list(vm: AgentOs, path: string): Promise<FileInfo[]> {
+	const all: FileInfo[] = [];
+	for (let after = ""; ; ) {
+		const { last, entries } = await onComputer(vm, "list", { path, after });
+		if (!last) return all;
+		for (const entry of entries) all.push({ ...entry, path: posix.join(path, entry.name) });
+		after = last;
 	}
 }
 

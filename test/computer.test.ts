@@ -100,8 +100,37 @@ part("files", 5000, async (w) => {
 	await c.write("/tmp/x", Buffer.from("x"));
 	await assert.rejects(c.rename("/tmp/x", `${HOME}/x`), code("not_supported"));
 
+	await run(c, "mkdir d; echo abc > d/f; ln -s $PWD/d abs; ln -s d rel"); // links to a folder
+	for (const link of ["abs", "rel"]) {
+		await c.append(`${HOME}/${link}/f`, Buffer.from(link));
+		await c.write(`${HOME}/${link}/new-${link}`, Buffer.from("x"));
+		await c.mkdir(`${HOME}/${link}`, true);
+		assert.equal((await c.list(`${HOME}/${link}`))[0]!.path, `${HOME}/${link}/f`);
+	}
+	assert.equal(await text(c, "d/f"), "abc\nabsrel");
+	assert.equal(await text(c, "/d//f"), "abc\nabsrel");
+	await c.remove(`${HOME}/abs/new-rel`, {});
+	assert.deepEqual((await c.list(`${HOME}/d`)).map((entry) => entry.name), ["f", "new-abs"]);
+	await assert.rejects(c.mkdir(`${HOME}/d/f`, true), code("invalid"));
+	await assert.rejects(c.mkdir(`${HOME}/dead`, true), code("invalid"));
+	await assert.rejects(c.write(`${HOME}/d/f/x`, Buffer.from("x")), code("not_directory"));
+	await assert.rejects(c.append(`${HOME}/d/f/x`, Buffer.from("x")), code("not_directory"));
+
 	await run(c, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 3000; i++) fs.writeFileSync('many/' + i, '')"]);
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
+});
+
+part("full", 5000, async (w) => {
+	const c = w.computer("full");
+	await c.write(`${HOME}/old`, Buffer.from("original"));
+	await c.write(`${HOME}/pad`, new Uint8Array());
+	for (let size = 2 ** 30; ; size -= 10_000) { // as big as it can get
+		if (await c.truncate(`${HOME}/pad`, size).then(() => true, () => false)) break;
+	}
+	for (const name of ["old", "new"]) await assert.rejects(c.write(`${HOME}/${name}`, new Uint8Array(200_000)), /is full/);
+	await c.remove(`${HOME}/pad`, {});
+	assert.equal(await text(c, "old"), "original");
+	assert.deepEqual((await c.list(HOME)).map((entry) => entry.name), ["old"]);
 });
 
 part("commands", 5000, async (w) => {

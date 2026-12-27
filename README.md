@@ -92,7 +92,7 @@ This is about the usual agentOS computer. Measured on an M-series Mac with a sma
 | First command on a new computer, with Rivet's start | 3 to 8 s |
 | A command while it is awake | 0.06 s |
 | A command while it sleeps, with waking up | 0.2 to 0.6 s |
-| Writing a file of 6 MB | 0.2 to 0.5 s |
+| Writing a file of 6 MB | 0.5 to 1 s |
 | After `kill -9` of Rivet, until it works again | 6 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
 - **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Long output is kept there too, in `~/.pi/output`: the first 4 MB of each, for the last 20 commands that had it.
