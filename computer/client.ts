@@ -5,6 +5,7 @@ import { ERR, EXIT, FAILED, frames, OUT, pack } from "./wire.ts";
 
 export const HOME = "/home/agentos"; // the only folder that is kept while a computer sleeps
 export const PART = 768 * 1024; // bigger files travel in parts of this size; Roam drops a connection over 1 MB in one message
+const SMALL = 256 * 1024; // a file up to this size is written straight over the old one; if that fails, Linux may keep half of it
 
 export class ComputerError extends Error {
 	readonly code: FileErrorCode;
@@ -76,7 +77,7 @@ export function openComputer(send: Send) {
 
 		/** Makes missing parent folders. A big file is sent under another name first, so the old one is replaced whole or not at all. */
 		async write(path: string, data: Uint8Array, signal?: AbortSignal): Promise<void> {
-			if (data.length <= PART) return ask("write", { path }, signal, data);
+			if (data.length <= SMALL) return ask("write", { path }, signal, data);
 			const there = await computer.stat(path, false, signal).catch((error) => {
 				if (error.code !== "not_found") throw error;
 			});

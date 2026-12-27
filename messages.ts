@@ -6,7 +6,7 @@ export const messages = rivetComputerPlugin.messages({
 		computer: "Rivet computer",
 		makeWhat: "A small computer of its own for the agent. It can't reach your files on this device.",
 		makeSleep: "It sleeps when nobody uses it. The next message wakes it, and its files are still there.",
-		makeAccess: "People with Use and agents with Work here can run anything on it, and share its files.",
+		makeAccess: "People with Use and agents with Work here can run anything on it, and share its files. On a Linux computer, run only code you trust.",
 		state: "State",
 		awake: "Awake",
 		asleep: "Asleep",

@@ -43,7 +43,7 @@ docker build -t rivet-computer-linux computer             # once, in this folder
 COMPUTER_IMAGE=rivet-computer-linux npx pi-roam restart   # where your Pi Roam is
 ```
 
-It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer gets its kind when it is first used, and keeps it: the ones you already have stay agentOS. Both look the same in Pi Roam, so give a new one a name that tells, such as "Linux". See `computer/linux.ts`.
+It is still a Rivet actor. The actor starts the container when it wakes and stops it when it sleeps, through [Rivet's own Docker provider](https://rivet.dev/docs/actors/agents/sandbox-providers). A computer gets its kind when it is first used, and keeps it: the ones you have used stay agentOS. Both look the same in Pi Roam, so give a new one a name that tells, such as "Linux". See `computer/linux.ts`.
 
 What is different:
 
@@ -92,7 +92,7 @@ This is about the usual agentOS computer. Measured on an M-series Mac with a sma
 | First command on a new computer, with Rivet's start | 3 to 8 s |
 | A command while it is awake | 0.06 s |
 | A command while it sleeps, with waking up | 0.2 to 0.6 s |
-| Writing a file of 6 MB | 0.4 to 1 s |
+| Writing a file of 6 MB | 0.2 to 0.5 s |
 | After `kill -9` of Rivet, until it works again | 6 to 30 s, mostly Rivet's wait before it gives up on the old process |
 
 - **Only the home folder is kept** (`/home/agentos`). Other places, such as `/tmp`, are empty after sleep. Long output is kept there too, in `~/.pi/output`: the first 4 MB of each, for the last 20 commands that had it.

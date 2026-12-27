@@ -14,18 +14,19 @@ import { ComputerError, HOME, PART } from "./client.ts";
 import { type Machine, oneByOne } from "./machine.ts";
 import { ALIVE, OUT } from "./wire.ts";
 
-export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, once there is a container
+export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, whose id is NULL until the container works
 const FILE_CALL_MS = 50_000; // calls wait for each other, so one that hangs must end
 
 export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
 	await docker("ps").catch(() => { throw new ComputerError("unknown", "Docker isn't running on the device that runs Pi Roam"); });
 	const image = process.env.COMPUTER_IMAGE!; // only for a new container
 	const provider = dockerProvider({ image, cwd: HOME });
-	const [row] = await c.db.execute<{ id: string }>("SELECT id FROM container");
-	if (row) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
+	const [row] = await c.db.execute<{ id: string | null }>("SELECT id FROM container");
+	if (row?.id) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
 	else {
 		await deleteContainers(c.actorId); // one from a start that crashed
 		await findImage(image);
+		if (!row) await c.db.execute("INSERT INTO container VALUES (NULL)"); // so that deleting the computer looks for one
 	}
 	const id = row?.id ?? (await provider.create(c));
 	let sandbox: Awaited<ReturnType<NonNullable<typeof provider.connect>>>;
@@ -33,9 +34,9 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		sandbox = await provider.connect(c, id);
 		if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
 		await fence(id);
-		if (!row) await c.db.execute("INSERT INTO container VALUES (?)", id); // only now: an image that doesn't work is not kept
+		if (!row?.id) await c.db.execute("UPDATE container SET id = ?", id); // only now: an image that doesn't work is not kept
 	} catch (error) {
-		await (row ? provider.suspend! : provider.destroy!)(c, id);
+		await (row?.id ? provider.suspend! : provider.destroy!)(c, id);
 		throw error;
 	}
 

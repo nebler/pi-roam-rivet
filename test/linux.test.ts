@@ -157,7 +157,7 @@ part("removal", 2000, async (c, w, container, containers) => {
 	await until("deleted", async () => (await w.state("linux")) === "new");
 });
 
-part("a start that fails", 10_000, async (_c, w, first, containers) => {
+part("a start that fails", 60_000, async (_c, w, first, containers) => {
 	const c = w.computer("second");
 	for (const step of ["exec", "update"]) {
 		const back = changeDocker((script) => script.replace('exec docker "$@"', `[ "$1" != ${step} ] && exec docker "$@"`));
@@ -167,6 +167,17 @@ part("a start that fails", 10_000, async (_c, w, first, containers) => {
 		back();
 	}
 	await c.list(HOME); // starts it again
+
+	const third = w.computer("third"), back = changeDocker((script) => script.replace('exec docker "$@"', '[ "$1" != update ] && [ "$1" != rm ] && exec docker "$@"'));
+	await assert.rejects(third.list(HOME));
+	back();
+	assert.equal(containers().length, 3, "Docker refused to delete it");
+	const image = process.env.COMPUTER_IMAGE;
+	delete process.env.COMPUTER_IMAGE;
+	void w.restart();
+	await w.destroy("third");
+	process.env.COMPUTER_IMAGE = image;
+	assert.equal(containers().length, 2, "so deleting the computer does");
 });
 
 part("killed while it is made", 10_000, async (_c, w, first, containers) => {

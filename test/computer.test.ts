@@ -56,7 +56,7 @@ test("a file is not replaced if we can't see what is there", async () => {
 		asked.push(op);
 		return Response.json({ code: "unknown", message: "No" }, { status: 400 });
 	});
-	await assert.rejects(c.write("/file", new Uint8Array(PART + 1)), code("unknown"));
+	await assert.rejects(c.write("/file", new Uint8Array(300_000)), code("unknown"));
 	assert.deepEqual(asked, ["stat"]);
 });
 
