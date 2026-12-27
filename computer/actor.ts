@@ -82,8 +82,8 @@ function refuse(c: Context): Response {
 	return Response.json({ code: FALLING_ASLEEP }, { status: 400 });
 }
 
-/** The first call starts the machine. If that fails, the actor sleeps again, and the next call tries once more. Not in `createVars`: if that
- * fails or takes too long, Rivet starts the actor again and again, and no call gets an answer. */
+/** The first call starts the machine. If that fails, the actor goes back to sleep, and the next call tries again. Not in
+ * `createVars`: if that fails or takes too long, Rivet starts the actor again and again, and no call gets an answer. */
 function started(c: Context): Promise<Machine> {
 	const start = async () => ((await isLinux(c.db)) ? startLinux(c) : startAgentOs(c.db));
 	return c.vars.machine ??= start().catch((error) => {
