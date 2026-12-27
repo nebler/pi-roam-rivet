@@ -1,7 +1,7 @@
 // The other kind of computer: Linux in a Docker container, for programs that agentOS can't run.
 // Rivet's own Docker provider makes the container, starts it at wake, stops it at sleep and deletes it at the end:
 // https://rivet.dev/docs/actors/agents/sandbox-providers
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -15,7 +15,8 @@ import { type Machine, oneByOne } from "./machine.ts";
 import { ALIVE, OUT } from "./wire.ts";
 
 export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, whose id is NULL until the container works
-const FILE_CALL_MS = 50_000; // calls wait for each other, so one that hangs must end
+const FILE_CALL_S = 50; // calls wait for each other, so one that hangs must end
+const ANSWER_MAX = 64 * 1024 * 1024; // bytes of one file call's answer, or a program in the container could fill this machine's memory
 
 export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
 	await docker("ps").catch(() => { throw new ComputerError("unknown", "Docker isn't running on the device that runs Pi Roam"); });
@@ -30,46 +31,47 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		if (!row) await c.db.execute("INSERT INTO container VALUES (NULL)"); // so that deleting the computer looks for one
 	}
 	const id = row?.id ?? (await provider.create(c));
-	let sandbox: Awaited<ReturnType<NonNullable<typeof provider.connect>>>;
+	let sandbox: Awaited<ReturnType<NonNullable<typeof provider.connect>>>, container: string;
 	try {
 		sandbox = await provider.connect(c, id);
 		if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
-		await fence(id);
+		container = await fence(id);
 		if (!row?.id) await c.db.execute("UPDATE container SET id = ?", id); // only now: an image that doesn't work is not kept
 	} catch (error) {
 		await (row?.id ? provider.suspend! : provider.destroy!)(c, id);
 		throw error;
 	}
 
-	/** Runs a small script in the container and gives its output. */
-	const sh = async (script: string, ...args: string[]): Promise<string> => {
-		const command = quote(["bash", "-c", `set -eo pipefail; ${script}`, "bash", ...args]);
-		const { exitCode, stdout, stderr } = await sandbox.exec(command, { cwd: "/", timeoutMs: FILE_CALL_MS });
-		if (exitCode === null) throw new ComputerError("unknown", `Not done after ${FILE_CALL_MS / 1000} seconds`);
-		if (exitCode !== 0) throw new ComputerError(codeOf(stderr), stderr.trim());
-		return stdout;
+	let helper: ReturnType<typeof startHelper> | undefined;
+	/** Runs a small script in the container and gives its output. `input` reaches it as base64. */
+	const sh = async (script: string, args: string[], input: Uint8Array = new Uint8Array()): Promise<Buffer> => {
+		helper ??= startHelper(container);
+		const { code, output } = await helper(`set -eo pipefail; set -- ${quote(args)}; ${script}`, input).catch((error) => {
+			helper = undefined; // the next call starts another
+			throw error;
+		});
+		if (code === 124 || code === 137) throw new ComputerError("unknown", `Not done after ${FILE_CALL_S} seconds`);
+		if (code === 0) return output;
+		const message = output.subarray(output.lastIndexOf(0) + 1).toString().trim();
+		throw new ComputerError(codeOf(message), message);
 	};
-	/** The provider writes only text, so bytes travel as base64. */
-	const put = async (into: ">" | ">>", path: string, data: Uint8Array): Promise<void> => {
-		const text = `/tmp/${crypto.randomUUID()}`;
-		await sandbox.writeFile(text, Buffer.from(data).toString("base64"));
-		await sh(`trap 'rm "$2"' EXIT; ${NO_PIPE}; mkdir -p "$(dirname "$1")"; base64 -d "$2" ${into} "$1"`, path, text);
-	};
+	const text = async (script: string, ...args: string[]) => (await sh(script, args)).toString();
+	const put = async (into: ">" | ">>", path: string, data: Uint8Array) => void (await sh(`${NO_PIPE}; mkdir -p "$(dirname "$1")"; base64 -d ${into} "$1"`, [path], data));
 
 	const files: Record<string, (args: any, data: Uint8Array) => Promise<unknown>> = {
 		stat: async ({ path, follow }) => entries(follow
-			? await sh(`realpath -e "$1" >/dev/null; find -L "$1" -maxdepth 0 ${PRINT}`, path)
-			: await sh(`find "$1" -maxdepth 0 ${PRINT}`, path))[0],
-		list: async ({ path }) => entries(await sh(`find "$1/" -mindepth 1 -maxdepth 1 ${PRINT}`, path)),
-		realpath: async ({ path }) => (await sh('realpath -ez "$1"', path)).slice(0, -1),
-		read: async ({ path, offset, length }) => Buffer.from(await sh(`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none | base64 -w0`, path, `${offset}`, `${Math.min(length, PART)}`), "base64"),
+			? await text(`realpath -e "$1" >/dev/null; find -L "$1" -maxdepth 0 ${PRINT}`, path)
+			: await text(`find "$1" -maxdepth 0 ${PRINT}`, path))[0],
+		list: async ({ path }) => entries(await text(`find "$1/" -mindepth 1 -maxdepth 1 ${PRINT}`, path)),
+		realpath: async ({ path }) => (await text('realpath -ez "$1"', path)).slice(0, -1),
+		read: ({ path, offset, length }) => sh(`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none`, [path, `${offset}`, `${Math.min(length, PART)}`]),
 		write: ({ path }, data) => put(">", path, data),
 		append: ({ path }, data) => put(">>", path, data),
-		truncate: ({ path, size }) => sh('file=$(realpath -e "$1"); truncate -s "$2" "$file"', path, `${size}`),
-		mkdir: ({ path, recursive }) => sh(`mkdir ${recursive ? "-p" : ""} "$1"`, path),
-		remove: ({ path, recursive, force }) => sh(`rm -d ${recursive ? "-r" : ""} ${force ? "-f" : ""} "$1"`, path),
-		rename: ({ from, to }) => sh('mv -fT "$1" "$2"', from, to),
-		replace: ({ from, to }) => sh(`${NO_PIPE}; if [ -e "$1" ]; then [ -w "$1" ] || { echo "Permission denied: $1" >&2; exit 1; }; chmod --reference="$1" "$2"; fi; mv -fT "$2" "$1"`, to, from),
+		truncate: ({ path, size }) => text('file=$(realpath -e "$1"); truncate -s "$2" "$file"', path, `${size}`),
+		mkdir: ({ path, recursive }) => text(`mkdir ${recursive ? "-p" : ""} "$1"`, path),
+		remove: ({ path, recursive, force }) => text(`rm -d ${recursive ? "-r" : ""} ${force ? "-f" : ""} "$1"`, path),
+		rename: ({ from, to }) => text('mv -fT "$1" "$2"', from, to),
+		replace: ({ from, to }) => text(`${NO_PIPE}; if [ -e "$1" ]; then [ -w "$1" ] || { echo "Permission denied: $1" >&2; exit 1; }; chmod --reference="$1" "$2"; fi; mv -fT "$2" "$1"`, to, from),
 	};
 
 	const inTurn = oneByOne();
@@ -92,6 +94,49 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 
 const docker = async (...args: string[]) => (await promisify(execFile)("docker", args)).stdout.trim();
 
+/** Starting a program in a container takes Docker about 60 ms, and a file call is one. So one helper in there does them all, until the
+ * computer sleeps. It is sent the length of the input, a script and the input, and answers with a line: the output and the exit code. */
+function startHelper(container: string) {
+	const child = spawn("docker", ["exec", "--interactive", "--workdir", "/", container, "bash", "-c", HELPER], { stdio: ["pipe", "pipe", "ignore"] });
+	for (const part of [child, child.stdin]) part.on("error", () => {}); // then there is no answer either
+	const answers = linesOf(child.stdout);
+	return async (script: string, input: Uint8Array): Promise<{ code: number; output: Buffer }> => {
+		const body = Buffer.from(input).toString("base64");
+		child.stdin.write(`${body.length}\0${script}\0${body}`);
+		const answer = await Promise.race([answers.next(), setTimeout((FILE_CALL_S + 5) * 1000, undefined, { ref: false })]).catch(() => {});
+		const [output, code] = answer?.value?.split(" ") ?? [];
+		if (code) return { code: Number(code), output: Buffer.from(output!, "base64") };
+		child.kill();
+		throw new Error("The helper in the container ended, hangs, or answers too much");
+	};
+}
+
+// A body that isn't whole is not used: it would write half a file. Errors come after a zero byte, and only if the script fails.
+const HELPER = `
+while IFS= read -r -d '' size && IFS= read -r -d '' script; do
+	body=$(head -c "$size")
+	[ "\${#body}" = "$size" ] || exit
+	(
+		errors=$(printf %s "$body" | timeout -k 1 ${FILE_CALL_S} bash -c "$script" 2>&1 >&3 3>&-)
+		code=$?
+		[ $code = 0 ] || printf '\\0%s' "$errors"
+		exit $code
+	) 3>&1 | base64 -w0
+	echo " \${PIPESTATUS[0]}"
+done`;
+
+async function* linesOf(stream: AsyncIterable<Buffer>): AsyncGenerator<string> {
+	let parts: Buffer[] = [], size = 0;
+	for await (const part of stream) {
+		parts.push(part);
+		size += part.length;
+		if (size > ANSWER_MAX) return;
+		if (part.at(-1) !== 10) continue;
+		yield Buffer.concat(parts).toString();
+		[parts, size] = [[], 0];
+	}
+}
+
 /** After a while without work, Docker Desktop denies for some seconds that it has an image. So this asks more than once. */
 async function findImage(image: string): Promise<void> {
 	for (let tries = 1; tries <= 10; tries++) {
@@ -109,7 +154,7 @@ export async function deleteContainers(actorId: string): Promise<void> {
 
 /** Closes this machine and private networks to the container, and limits its memory. Docker alone would let it in.
  * The rules end when the container stops, so this happens at every wake. The README says what they don't cover. */
-async function fence(id: string): Promise<void> {
+async function fence(id: string): Promise<string> {
 	const container = await docker("ps", "--quiet", "--filter", `label=${DOCKER_SANDBOX_LABEL}=${id}`);
 	await docker("update", "--memory", "4g", "--memory-swap", "4g", "--pids-limit", "2000", container);
 	const here = Object.values(networkInterfaces()).flat().filter((at) => at?.family === "IPv4").map((at) => at!.address);
@@ -122,9 +167,13 @@ async function fence(id: string): Promise<void> {
 		for net in "$@"; do iptables -A OUTPUT -d $net -j REJECT; done
 		iptables -A OUTPUT -j ACCEPT`,
 		"sh", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", ...here);
+	return container;
 }
 
-const quote = (words: readonly string[]) => words.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
+function quote(words: readonly string[]): string {
+	if (words.some((word) => word.includes("\0"))) throw new ComputerError("invalid", "A name can't have a zero byte in it");
+	return words.map((word) => `'${word.replaceAll("'", `'\\''`)}'`).join(" ");
+}
 
 /** Reading or writing one waits for the other side, and meanwhile every other call would wait too. */
 const NO_PIPE = '[ ! -p "$1" ] || { echo "A named pipe can only be used by a command: $1" >&2; exit 1; }';

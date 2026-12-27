@@ -70,6 +70,20 @@ part("files", 10_000, async (c) => {
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
 });
 
+part("a broken helper", 10_000, async (c) => { // the program in the container that does the file calls
+	await c.write(`${HOME}/file`, Buffer.from("kept"));
+	const helper = `$(pgrep -f '^bash -c.*read -r -d' | head -1)`;
+	await run(c, `kill -9 ${helper}`);
+	await assert.rejects(text(c, "file"), code("unknown"));
+	assert.equal(await text(c, "file"), "kept", "the next call has a new one");
+
+	const flood = run(c, `head -c 200M /dev/zero > /proc/${helper}/fd/1`);
+	await wait(1000);
+	await assert.rejects(text(c, "file"), code("unknown"), "no more than 64 MB are taken");
+	assert.equal(await text(c, "file"), "kept");
+	await flood;
+});
+
 part("reads beside writes", 10_000, async (c) => {
 	const write = (n: number) => c.write(`${HOME}/file`, Buffer.alloc(200_000, `${n % 10}`));
 	await write(0);
