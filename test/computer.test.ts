@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { type Computer, HOME, openComputer, PART } from "../computer/client.ts";
-import { reads } from "../computer/files.ts";
+import { fileCall } from "../computer/files.ts";
 import { startAgentOs } from "../computer/machine.ts";
 import { unpack } from "../computer/wire.ts";
 import { HostProcess } from "../host-process.ts";
@@ -61,8 +61,8 @@ test("a file is not replaced if we can't see what is there", async () => {
 });
 
 test("one read gives at most a part", async () => {
-	const fs = { pread: async (_path: string, _offset: number, length: number) => length };
-	assert.equal(await reads.read!({ fs } as any, { path: "/file", offset: 0, length: PART + 1 }, new Uint8Array()), PART);
+	const filesystem = { readFileRange: async (_path: string, _offset: number, length: number) => length };
+	assert.equal(await fileCall({ filesystem } as any, "read", { path: "/file", offset: 0, length: PART + 1 }), PART);
 });
 
 part("files", 5000, async (w) => {

@@ -1,112 +1,33 @@
-// The file calls of a computer, on agentOS's file system.
-import { posix } from "node:path";
-import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
+// Does the file calls of a computer: guest.js does them on the computer itself, as the user of its programs.
+import { readFileSync } from "node:fs";
+import type { FileErrorCode } from "@earendil-works/pi-durable/env";
+import type { AgentOs } from "@rivet-dev/agentos";
 import { ComputerError, PART } from "./client.ts";
-import type { AgentOsFiles } from "./machine.ts";
 
-type FileCall = (machine: AgentOsFiles, args: any, data: Uint8Array) => Promise<unknown>;
+export const READS = ["stat", "list", "realpath", "read"];
+export const CHANGES = ["write", "append", "truncate", "mkdir", "remove", "rename", "replace"];
 
-export const reads: Record<string, FileCall> = {
-	stat: async ({ fs }, { path, follow }) => entry(path, follow ? await fs.stat(path) : await fs.lstat(path)),
-	list,
-	realpath,
-	read: ({ fs }, { path, offset, length }) => fs.pread(path, offset, Math.min(length, PART)),
-};
-
-export const changes: Record<string, FileCall> = {
-	async write(machine, { path }, data) {
-		const file = await behindLink(machine, path);
-		await machine.fs.mkdir(posix.dirname(file));
-		await machine.fs.writeFile(file, data);
-	},
-
-	async append(machine, { path }, data) {
-		const file = await behindLink(machine, path);
-		const old = await look(machine, file, true);
-		if (!old) return changes.write!(machine, { path: file }, data);
-		// Private to agentOS, like `fs`, whose own `pwrite` sends the whole file back and forth and fails above 6 MB.
-		const { _sidecarClient: client, _sidecarSession: session, _sidecarVm: id } = machine.vm as any;
-		await client.pwrite(session, id, file, Number(old.size), data);
-	},
-
-	truncate: ({ fs }, { path, size }) => fs.truncate(path, size),
-
-	async mkdir(machine, { path, recursive }) {
-		const there = await look(machine, path, true);
-		if (there && !(recursive && there.isDirectory)) throw new ComputerError("invalid", `Already there: ${path}`);
-		const parent = posix.dirname(path);
-		if (!recursive && !(await look(machine, parent, true))) throw new ComputerError("not_found", `No such folder: ${parent}`);
-		if (!there) await machine.fs.mkdir(path);
-	},
-
-	async remove(machine, { path, recursive, force }) {
-		const there = await look(machine, path, false);
-		if (!there && force) return;
-		if (!there) throw new ComputerError("not_found", `No such file: ${path}`);
-		if (!there.isDirectory || there.isSymbolicLink) return machine.fs.removeFile(path);
-		if (recursive) for (const inside of await list(machine, { path })) await changes.remove!(machine, { path: inside.path, recursive }, new Uint8Array());
-		await machine.fs.removeDir(path);
-	},
-
-	rename: ({ fs }, { from, to }) => fs.rename(from, to),
-
-	/** Puts the file `from` in the place of `to`, with the rights that `to` had. */
-	async replace(machine, { from, to }) {
-		const old = await look(machine, to, true);
-		if (old) await machine.fs.chmod(from, old.mode & 0o7777);
-		await machine.fs.rename(from, to);
-	},
-};
-
-async function list(machine: AgentOsFiles, { path }: { path: string }): Promise<FileInfo[]> {
-	const names: string[] = (await machine.fs.readDir(path)).filter((name: string) => name !== "." && name !== "..");
-	const entries: FileInfo[] = [];
-	for (let at = 0; at < names.length; at += 32) { // agentOS refuses more than 1000 calls at once
-		await Promise.all(names.slice(at, at + 32).map(async (name) => {
-			const full = posix.join(path, name);
-			const found = await look(machine, full, false);
-			if (found) entries.push(entry(full, found)); // else it was deleted meanwhile
-		}));
-	}
-	return entries.sort((a, b) => (a.name < b.name ? -1 : 1));
-}
-
-/** agentOS's own `realpath` doesn't follow relative links on this kind of disk. */
-async function realpath({ fs }: AgentOsFiles, { path }: { path: string }): Promise<string> {
-	let done = "/";
-	const rest = path.split("/");
-	for (let links = 0; rest.length > 0; ) {
-		const next = posix.join(done, rest.shift()!);
-		if (!(await fs.lstat(next)).isSymbolicLink) {
-			done = next;
-			continue;
-		}
-		if (++links > 40) throw new ComputerError("invalid", `Too many links: ${path}`);
-		const target: string = await fs.readlink(next);
-		if (target.startsWith("/")) done = "/";
-		rest.unshift(...target.split("/"));
-	}
-	return done;
-}
-
-/** What is at `path`, or nothing. */
-async function look({ fs }: AgentOsFiles, path: string, follow: boolean): Promise<any> {
+const GUEST = readFileSync(new URL("guest.js", import.meta.url), "utf8");
+const DO_CALL = `(() => {
+	${GUEST}
 	try {
-		return follow ? await fs.stat(path) : await fs.lstat(path);
+		return { result: calls[inputs.op](inputs.args) ?? null };
 	} catch (error) {
-		if (asComputerError(error).code !== "not_found") throw error;
+		return { error: error.message };
 	}
-}
+})()`;
 
-/** On this kind of disk, agentOS says that it wrote through a link, but the file stays as it was. So we write to the file itself. */
-async function behindLink(machine: AgentOsFiles, path: string): Promise<string> {
-	const there = await look(machine, path, false);
-	return there?.isSymbolicLink ? realpath(machine, { path }) : path;
-}
-
-function entry(path: string, found: any): FileInfo {
-	const kind = found.isSymbolicLink ? "symlink" : found.isDirectory ? "directory" : "file";
-	return { name: posix.basename(path), path, kind, size: Number(found.size), mtimeMs: found.mtimeMs };
+export async function fileCall(vm: AgentOs, op: string, args: any, data?: Uint8Array): Promise<unknown> {
+	try {
+		if (op === "read") return await vm.filesystem.readFileRange(args.path, args.offset, Math.min(args.length, PART));
+		const inputs = { op, args: { ...args, ...(data && { data: Buffer.from(data).toString("base64") }) } };
+		const answer = await vm.javascript.evaluate<{ result: any; error?: string }>(DO_CALL, { format: "commonjs", inputs });
+		if (answer.outcome !== "succeeded") throw new Error(answer.error.message);
+		if (answer.value.error) throw new Error(answer.value.error);
+		return answer.value.result;
+	} catch (error) {
+		throw asComputerError(error);
+	}
 }
 
 const CODES: Record<string, FileErrorCode> = {

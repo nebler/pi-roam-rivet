@@ -72,7 +72,7 @@ Read it in this order:
 | --- | --- |
 | `computer/actor.ts`, `wire.ts` | The computer: one Rivet actor that answers file and command calls, and what such a call looks like. |
 | `computer/disk.ts` | Keeps the home folder in the actor's own SQLite database. Every change is saved before the call is answered. |
-| `computer/machine.ts`, `files.ts`, `tools.ts` | Start agentOS; read and change its files; add git, curl and ripgrep. |
+| `computer/machine.ts`, `files.ts`, `guest.js`, `tools.ts` | Start agentOS; read and change its files, with a small program that runs on the computer itself; add git, curl and ripgrep. |
 | `computer/linux.ts` | The same for a Linux computer. |
 | `computer/host.ts` | The program that runs Rivet. |
 | `host-process.ts` | Starts that program from Roam's server, and again if it stops. If Rivet crashes, Roam goes on. |
@@ -110,7 +110,7 @@ This is about the usual agentOS computer. Measured on an M-series Mac with a sma
 - A computer holds at most 1 GB. Many files make it slower: with 600 MB, waking took 26 s. Writing that much in one command can overload Rivet; then the chat is told that the files were not saved.
 - Not working: programs made for Linux, terminals in the page, web servers and MCP servers on the computer, programs with native parts (Vite, esbuild), `npm init`, and `npx <tool>` for a tool installed in the folder (use `node node_modules/<tool>/…`).
 - A Node program that writes a whole file through a symbolic link (`fs.writeFileSync`) changes nothing in the home folder and gets no error. This is a bug of agentOS. Pi's own tools write to the file behind the link.
-- It uses private parts of agentOS, so a new version may break it: `_vfs()` in `computer/machine.ts`, `_sidecarClient.pwrite` in `computer/files.ts`, and in `computer/disk.ts` its table `agentos_fs_chunks` and where it puts its block files.
+- It depends on one private part of agentOS, so a new version may break it: `computer/disk.ts` reads its table `agentos_fs_chunks` and knows where it puts its block files. agentOS's public way to keep files in one database, `chunked_sqlite`, gets slower with every file.
 
 ## Tests
 

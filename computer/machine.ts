@@ -2,11 +2,11 @@
 // and ripgrep installed. The other kind is in linux.ts.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AgentOs } from "@rivet-dev/agentos";
+import { AgentOs, type AgentOsOptions } from "@rivet-dev/agentos";
 import type { RawAccess } from "rivetkit/db";
 import { ComputerError, HOME } from "./client.ts";
 import { openDisk } from "./disk.ts";
-import { asComputerError, changes, reads } from "./files.ts";
+import { asComputerError, CHANGES, fileCall, READS } from "./files.ts";
 import { toolFiles } from "./tools.ts";
 import { ALIVE, ERR, OUT } from "./wire.ts";
 
@@ -25,9 +25,6 @@ export type Machine = {
 	stop(): Promise<void>;
 };
 
-/** What files.ts works on. */
-export type AgentOsFiles = { fs: any; vm: AgentOs };
-
 /** Work given to the result runs one after another. */
 export function oneByOne() {
 	let last: Promise<unknown> = Promise.resolve();
@@ -45,12 +42,12 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 	await using started = new AsyncDisposableStack(); // undone in reverse if the start fails, else by stop()
 	started.defer(() => rmSync(folder, { recursive: true, force: true }));
 
-	// agentOS gathers writes before its index has them. Making a link makes it finish those first. (Making a folder does
+	// agentOS gathers writes before its index has them. Removing a file makes it finish those first. (Removing a folder does
 	// too, but its row stays in the index for ever.)
 	const flush = async () => {
-		const link = `${HOME}/.saving-${crypto.randomUUID()}`;
-		await fs.symlink("nowhere", link);
-		await fs.removeFile(link);
+		const file = `${HOME}/.saving-${crypto.randomUUID()}`;
+		await vm.filesystem.writeFile(file, "");
+		await vm.filesystem.remove(file);
 	};
 	const disk = await openDisk(db, folder, flush);
 	started.defer(disk.close);
@@ -60,7 +57,7 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		console.error("computer: git, curl and ripgrep are missing:", error);
 		return [];
 	});
-	const vm = await AgentOs.create({
+	const options: AgentOsOptions = {
 		sidecar: { kind: "explicit", handle: sidecar },
 		mounts: [{
 			path: HOME,
@@ -69,15 +66,19 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 				config: { metadataPath: join(folder, "index.sqlite"), blockRoot: join(folder, "blocks"), chunkSize: 64 * 1024, inlineThreshold: 4096, uid: USER, gid: USER },
 			},
 		}],
-		limits: { resources: { maxFilesystemBytes: 2 ** 30, maxInodeCount: 200_000, maxReaddirEntries: 100_000, maxBlockingReadMs: 86_400_000 } },
+		limits: { resources: { maxFilesystemBytes: 2 ** 30, maxInodeCount: 200_000, maxReaddirEntries: 100_000, maxPipes: 1024, maxBlockingReadMs: 86_400_000 } },
 		permissions: { network: "allow" }, // the internet; the host's own localhost stays closed
 		software: tools.map((packagePath) => ({ packagePath })),
-	});
-	// Private to agentOS: its public file calls have no lstat, truncate or readlink.
-	const fs = (vm as any)._vfs();
-	if (disk.isNew) await fs.chown(HOME, USER, USER);
+	};
+	if (disk.isNew) { // its home belongs to root, and only root can give it away
+		const root = await AgentOs.create({ ...options, user: { uid: 0, gid: 0 } });
+		await fileCall(root, "chown", { path: HOME, user: USER });
+		await root.dispose();
+	}
+	const vm = await AgentOs.create(options);
 
 	const inTurn = oneByOne(); // our own changes and the saves, so that no save sees half a change
+	const readsInTurn = oneByOne(); // each is a small program, and agentOS runs only so many at once
 	const save = () => disk.save().catch((error) => {
 		console.error("computer: not saved:", error);
 		throw new ComputerError("unknown", "The last changes to the files could not be saved. Roam's log says why");
@@ -86,12 +87,11 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 
 	return {
 		async call(op, args, data) {
-			const work = () => (reads[op] ?? changes[op])!({ fs, vm }, args, data).catch((error) => { throw asComputerError(error); });
-			if (Object.hasOwn(reads, op)) return work();
-			if (!Object.hasOwn(changes, op)) throw new Error(`No such call: ${op}`);
+			if (READS.includes(op)) return readsInTurn(() => fileCall(vm, op, args));
+			if (!CHANGES.includes(op)) throw new Error(`No such call: ${op}`);
 			// One turn for both: if the computer is told to sleep meanwhile, it waits for this save.
 			return inTurn(async () => {
-				const result = await work();
+				const result = await fileCall(vm, op, args, data);
 				await save();
 				return result;
 			});
