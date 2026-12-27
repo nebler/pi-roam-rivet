@@ -6,6 +6,7 @@ import { after, test } from "node:test";
 import { BACKGROUND_CONTEXT as context, type Ctx, type PiRoamPrincipal, type SessionId } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import { makeThing, makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
+import { MachineConnections } from "@earendil-works/pi-roam/v1/server/environments";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, owner as ownerOf, refused, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
 import { HOME, openComputer } from "../computer/client.ts";
@@ -103,9 +104,13 @@ test("taking Work away stops what runs", { timeout: 60_000 }, async () => {
 });
 
 test("deleting the computer deletes it in Rivet", { timeout: 60_000 }, async () => {
+	const { env } = (await (await server.host.registry(MachineConnections, context)).value.reach(machine as never, RivetComputer.name, context))!;
+	await env.exists(HOME, context);
 	assert.equal((await actors()).length, 1);
 	await server.host.root(async (ctx) => (await ctx.get(Things, {})).remove({ thing: machine } as never, ctx), context);
 	await until("deleted", async () => (await actors()).length === 0);
+	assert.equal((await env.remove(`${HOME}/half an upload`, { force: true }, context)).ok, false); // Roam tidies up like this
+	assert.equal((await actors()).length, 0, "it doesn't make a new computer");
 });
 
 test("a command can be stopped while it is still being sent", async () => {

@@ -65,11 +65,6 @@ test("one read gives at most a part", async () => {
 	assert.equal(await reads.read!({ fs } as any, { path: "/file", offset: 0, length: PART + 1 }, new Uint8Array()), PART);
 });
 
-part("a call that was given up", 5000, async (w) => { // it must not make a computer: Roam tidies up after an upload, even if the computer was deleted
-	await assert.rejects(w.computer("gone").remove(`${HOME}/file`, { force: true }, AbortSignal.abort()));
-	assert.equal(await w.state("gone"), "new");
-});
-
 part("files", 5000, async (w) => {
 	const c = w.computer("with / odd, ü key");
 	assert.deepEqual(await c.list(HOME), []);

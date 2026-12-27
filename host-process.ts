@@ -77,7 +77,6 @@ export class HostProcess {
 			for (;;) {
 				try {
 					const { client } = await this.#connect();
-					signal?.throwIfAborted();
 					const answer = await client.computer.getOrCreate([key]).fetch(path, { method: "POST", body: Buffer.from(body), signal: signal ?? null });
 					if (answer.ok || isOver()) return answer;
 					const { code } = await answer.clone().json().catch(() => ({}));
