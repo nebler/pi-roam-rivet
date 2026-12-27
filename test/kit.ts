@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type Computer, HOME, openComputer } from "../computer/client.ts";
 import { HostProcess } from "../host-process.ts";
 
@@ -28,6 +28,7 @@ export async function world(sleepMs: number) {
 	const folder = mkdtempSync(join(tmpdir(), "rivet-computer-"));
 	process.env.COMPUTER_SLEEP_MS = String(sleepMs);
 	Object.assign(process.env, { RIVET_ENDPOINT: "http://127.0.0.1:1", RIVET_NAMESPACE: "other", RIVET_POOL: "other" }); // somebody's own, not for us
+	const own = (key: string) => `${key} ${basename(folder)}`; // Rivet makes an actor's id from its key, and Docker is shared by all tests that run
 	const start = () => new HostProcess(join(import.meta.dirname, "../computer/host.ts"), folder);
 	let host = start();
 	/** The host names no folder in its command, but the engine it starts does. */
@@ -35,10 +36,10 @@ export async function world(sleepMs: number) {
 	return {
 		folder,
 		address: () => addressOf(folder),
-		computer: (key: string): Computer => openComputer((...call) => host.sendTo(key)(...call)),
-		state: (key: string) => host.state(key),
-		asleep: (key: string) => until(`${key} asleep`, async () => (await host.state(key)) === "asleep"),
-		destroy: (key: string) => host.destroy(key),
+		computer: (key: string): Computer => openComputer((...call) => host.sendTo(own(key))(...call)),
+		state: (key: string) => host.state(own(key)),
+		asleep: (key: string) => until(`${key} asleep`, async () => (await host.state(own(key))) === "asleep"),
+		destroy: (key: string) => host.destroy(own(key)),
 		/** The folders of computers that are awake. */
 		awake: () => readdirSync(join(folder, "awake")),
 		/** Kills Rivet and everything in it at once. The next call starts it again. */

@@ -19,12 +19,13 @@ const FILE_CALL_MS = 50_000; // calls wait for each other, so one that hangs mus
 
 export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
 	await docker("ps").catch(() => { throw new ComputerError("unknown", "Docker isn't running on the device that runs Pi Roam"); });
-	const image = process.env.COMPUTER_IMAGE!; // only for a new container
-	const provider = dockerProvider({ image, cwd: HOME });
+	const image = process.env.COMPUTER_IMAGE; // only for a new container
+	const provider = dockerProvider({ image: image!, cwd: HOME });
 	const [row] = await c.db.execute<{ id: string | null }>("SELECT id FROM container");
 	if (row?.id) await provider.suspend!(c, row.id); // if Rivet was killed, the container may still run old commands
 	else {
 		await deleteContainers(c.actorId); // one from a start that crashed
+		if (!image) throw new ComputerError("unknown", "This is a Linux computer that isn't finished yet. Start Pi Roam with COMPUTER_IMAGE set");
 		await findImage(image);
 		if (!row) await c.db.execute("INSERT INTO container VALUES (NULL)"); // so that deleting the computer looks for one
 	}

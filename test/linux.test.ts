@@ -175,6 +175,7 @@ part("a start that fails", 60_000, async (_c, w, first, containers) => {
 	const image = process.env.COMPUTER_IMAGE;
 	delete process.env.COMPUTER_IMAGE;
 	void w.restart();
+	await assert.rejects(third.list(HOME), /isn't finished yet/);
 	await w.destroy("third");
 	process.env.COMPUTER_IMAGE = image;
 	assert.equal(containers().length, 2, "so deleting the computer does");
