@@ -20,7 +20,10 @@ const DO_CALL = `(() => {
 
 export async function fileCall(vm: AgentOs, op: string, args: any, data?: Uint8Array): Promise<unknown> {
 	try {
-		if (op === "read") return await vm.filesystem.readFileRange(posix.normalize(args.path), args.offset, Math.min(args.length, PART));
+		if (op === "read") {
+			const file = await onComputer(vm, "realpath", { path: args.path });
+			return await vm.filesystem.readFileRange(file, args.offset, Math.min(args.length, PART));
+		}
 		if (op === "list") return await list(vm, args.path);
 		const result = await onComputer(vm, op, { ...args, ...(data && { data: Buffer.from(data).toString("base64") }) });
 		return op === "stat" ? { ...result, path: args.path } : result;
@@ -36,13 +39,14 @@ async function onComputer(vm: AgentOs, op: string, args: any): Promise<any> {
 	return answer.value.result;
 }
 
+/** In parts, because agentOS doesn't take an answer of any size. */
 async function list(vm: AgentOs, path: string): Promise<FileInfo[]> {
 	const all: FileInfo[] = [];
 	for (let after = ""; ; ) {
-		const { last, entries } = await onComputer(vm, "list", { path, after });
-		if (!last) return all;
+		const { names, entries } = await onComputer(vm, "list", { path, after, count: 5000 });
 		for (const entry of entries) all.push({ ...entry, path: posix.join(path, entry.name) });
-		after = last;
+		if (names.length < 5000) return all;
+		after = names.at(-1);
 	}
 }
 

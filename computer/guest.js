@@ -8,12 +8,12 @@ const { basename, dirname, join } = require("node:path").posix;
 const calls = {
 	stat: ({ path, follow }) => entry(basename(path), fs.lstatSync(follow ? behind(path) : at(path))),
 
-	/** Some of the names that come after the name `after`. All at once could be more than agentOS takes as an answer. */
-	list({ path, after }) {
+	/** Up to `count` of the names that come after the name `after`. */
+	list({ path, after, count }) {
 		const folder = behind(path);
-		const names = fs.readdirSync(folder).filter((name) => name > after).sort().slice(0, 5000);
+		const names = fs.readdirSync(folder).filter((name) => name > after).sort().slice(0, count);
 		const found = names.map((name) => [name, look(join(folder, name))]);
-		return { last: names.at(-1), entries: found.filter(([, stat]) => stat).map(([name, stat]) => entry(name, stat)) }; // the others were deleted meanwhile
+		return { names, entries: found.filter(([, stat]) => stat).map(([name, stat]) => entry(name, stat)) }; // the others were deleted meanwhile
 	},
 
 	realpath({ path }) {
@@ -44,7 +44,7 @@ const calls = {
 
 	/** Puts the file `from` in the place of `to`, with the rights that `to` had. */
 	replace({ from, to }) {
-		const old = look(at(to));
+		const old = look(behind(to));
 		if (old) fs.chmodSync(at(from), old.mode & 0o7777);
 		fs.renameSync(at(from), at(to));
 	},
@@ -62,16 +62,20 @@ function put(path, data, append) {
 
 /** The place of `path` itself, which may be a link. */
 function at(path) {
-	return join(behind(dirname(path)), basename(path));
+	if (path.endsWith("/")) behind(path); // an error if it's a file
+	return join(behind(`${dirname(path)}/`), basename(path));
 }
 
-/** The place that `path` leads to. Nothing has to be there yet. */
+/** The place that `path` leads to. Nothing has to be there yet. What is followed by a slash has to be a folder. */
 function behind(path) {
 	let done = "/";
 	const rest = path.split("/");
 	for (let links = 0; rest.length > 0; ) {
 		const next = join(done, rest.shift());
-		if (!look(next)?.isSymbolicLink()) {
+		const there = look(next);
+		if (!there?.isSymbolicLink()) {
+			if (there && !there.isDirectory() && rest.length > 0) throw new Error(`ENOTDIR: not a folder: ${next}`);
+			if (!there && rest.includes("..")) throw new Error(`ENOENT: no such folder: ${next}`);
 			done = next;
 			continue;
 		}

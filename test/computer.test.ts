@@ -62,7 +62,8 @@ test("a file is not replaced if we can't see what is there", async () => {
 
 test("one read gives at most a part", async () => {
 	const filesystem = { readFileRange: async (_path: string, _offset: number, length: number) => length };
-	assert.equal(await fileCall({ filesystem } as any, "read", { path: "/file", offset: 0, length: PART + 1 }), PART);
+	const javascript = { evaluate: async () => ({ outcome: "succeeded", value: { result: "/file" } }) };
+	assert.equal(await fileCall({ filesystem, javascript } as any, "read", { path: "/file", offset: 0, length: PART + 1 }), PART);
 });
 
 part("files", 5000, async (w) => {
@@ -115,6 +116,21 @@ part("files", 5000, async (w) => {
 	await assert.rejects(c.mkdir(`${HOME}/dead`, true), code("invalid"));
 	await assert.rejects(c.write(`${HOME}/d/f/x`, Buffer.from("x")), code("not_directory"));
 	await assert.rejects(c.append(`${HOME}/d/f/x`, Buffer.from("x")), code("not_directory"));
+
+	for (const wrong of ["d/f/", "d/f/.", "d/f/x/y"]) { // `d/f` is a file
+		await assert.rejects(c.write(`${HOME}/${wrong}`, Buffer.from("x")), code("not_directory"));
+		await assert.rejects(c.remove(`${HOME}/${wrong}`, { recursive: true }), code("not_directory"));
+		await assert.rejects(text(c, wrong), code("not_directory"));
+	}
+	await run(c, "ln -s none/../d/f wrong; mkdir -p d/in/side; ln -s d/in/side side; ln -s side/.. up; echo up > d/in/file; echo top > file");
+	await assert.rejects(c.write(`${HOME}/wrong`, Buffer.from("x")), code("not_found"));
+	assert.equal(await text(c, "d/f"), "abc\nabsrel");
+	for (const path of ["up/file", "side/../file"]) { // `..` is where the link leads, not where it is
+		assert.equal(await text(c, path), "up\n");
+		await c.append(`${HOME}/${path}`, Buffer.from(""));
+		await c.write(`${HOME}/${path}`, Buffer.from("up\n"));
+	}
+	assert.equal(await text(c, "file"), "top\n");
 
 	await run(c, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 3000; i++) fs.writeFileSync('many/' + i, '')"]);
 	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
