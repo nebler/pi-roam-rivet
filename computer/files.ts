@@ -1,4 +1,5 @@
 // Does the file calls of a computer: guest.js does them on the computer itself, as the user of its programs.
+// Only the bytes of a file are read from outside, which is much faster.
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";

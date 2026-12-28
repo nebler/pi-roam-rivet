@@ -40,7 +40,10 @@ const calls = {
 		else fs.rmSync(place, { recursive, force });
 	},
 
-	rename: ({ from, to }) => fs.renameSync(at(from), at(to)),
+	rename({ from, to }) {
+		fs.lstatSync(at(from)); // an error if nothing is there
+		if (at(from) !== at(to)) fs.renameSync(at(from), at(to)); // agentOS loses a file that gets its own name
+	},
 
 	/** Puts the file `from` in the place of `to`, with the rights that `to` had. */
 	replace({ from, to }) {
@@ -56,13 +59,20 @@ function put(path, data, append) {
 	const file = behind(path);
 	const bytes = Buffer.from(data, "base64");
 	if (!look(dirname(file))) fs.mkdirSync(dirname(file), { recursive: true });
-	if (append && look(file)) fs.appendFileSync(file, bytes);
-	else fs.writeFileSync(file, bytes); // without a flag: with one, agentOS empties the file first, and a full disk would lose it
+	const old = look(file);
+	if (append && old) {
+		try {
+			fs.appendFileSync(file, bytes);
+		} catch (error) {
+			if (old.isFile()) fs.truncateSync(file, old.size); // a full disk may have taken a part
+			throw error;
+		}
+	} else fs.writeFileSync(file, bytes); // without a flag: with one, agentOS empties the file first, and a full disk would lose it
 }
 
 /** The place of `path` itself, which may be a link. */
 function at(path) {
-	if (path.endsWith("/")) behind(path); // an error if it's a file
+	if (/\/(\.\.)?$/.test(path)) behind(path); // an error if what comes before isn't a folder
 	return join(behind(`${dirname(path)}/`), basename(path));
 }
 

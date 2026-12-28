@@ -122,6 +122,10 @@ part("files", 5000, async (w) => {
 		await assert.rejects(c.remove(`${HOME}/${wrong}`, { recursive: true }), code("not_directory"));
 		await assert.rejects(text(c, wrong), code("not_directory"));
 	}
+	await assert.rejects(c.remove(`${HOME}/d/none/..`, { recursive: true, force: true }), code("not_found"));
+	await c.rename(`${HOME}/abs/f`, `${HOME}/d/f`); // the same file
+	await assert.rejects(c.rename(`${HOME}/none`, `${HOME}/none`), code("not_found"));
+	assert.equal(await text(c, "d/f"), "abc\nabsrel");
 	await run(c, "ln -s none/../d/f wrong; mkdir -p d/in/side; ln -s d/in/side side; ln -s side/.. up; echo up > d/in/file; echo top > file");
 	await assert.rejects(c.write(`${HOME}/wrong`, Buffer.from("x")), code("not_found"));
 	assert.equal(await text(c, "d/f"), "abc\nabsrel");
@@ -132,8 +136,8 @@ part("files", 5000, async (w) => {
 	}
 	assert.equal(await text(c, "file"), "top\n");
 
-	await run(c, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 3000; i++) fs.writeFileSync('many/' + i, '')"]);
-	assert.equal((await c.list(`${HOME}/many`)).length, 3000);
+	await run(c, ["node", "-e", "const fs = require('fs'); fs.mkdirSync('many'); for (let i = 0; i < 5001; i++) fs.writeFileSync('many/' + i, '')"]);
+	assert.equal((await c.list(`${HOME}/many`)).length, 5001, "more than one part of a list");
 });
 
 part("full", 5000, async (w) => {
@@ -144,6 +148,7 @@ part("full", 5000, async (w) => {
 		if (await c.truncate(`${HOME}/pad`, size).then(() => true, () => false)) break;
 	}
 	for (const name of ["old", "new"]) await assert.rejects(c.write(`${HOME}/${name}`, new Uint8Array(200_000)), /is full/);
+	await assert.rejects(c.append(`${HOME}/old`, new Uint8Array(500_000)), /is full/);
 	await c.remove(`${HOME}/pad`, {});
 	assert.equal(await text(c, "old"), "original");
 	assert.deepEqual((await c.list(HOME)).map((entry) => entry.name), ["old"]);
