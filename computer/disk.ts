@@ -11,7 +11,6 @@ import { createHash } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout } from "node:timers/promises";
 import type { RawAccess } from "rivetkit/db";
 
 const PIECE = 32 * 1024;
@@ -54,7 +53,7 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 	}
 
 	/** Everything changed before this call is kept once it returns. */
-	async function trySave(): Promise<void> {
+	async function trySave(alreadyHeld: Set<string>): Promise<void> {
 		index ??= new DatabaseSync(indexFile);
 		await flush();
 		let blocks: string[], bytes: Uint8Array;
@@ -62,7 +61,10 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 		try {
 			blocks = blocksIn(index);
 			// If a program replaces a file, agentOS deletes its old blocks. Under a second name they stay until we have read them.
-			for (const key of blocks) if (!saved.has(key)) linkSync(blockFile(key), join(held, key));
+			for (const key of blocks) if (!saved.has(key) && !alreadyHeld.has(key)) {
+				linkSync(blockFile(key), join(held, key));
+				alreadyHeld.add(key);
+			}
 			bytes = index.serialize();
 		} finally {
 			index.exec("COMMIT");
@@ -102,18 +104,21 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 
 	return {
 		isNew: !row,
-		/** A block may be deleted in the moment between our look at the index and its second name. Then we look again, a little later. */
+		/** A block may be deleted in the moment between our look at the index and its second name. Then we look again. What the
+		 * tries before have held stays, so each has less to do and gets ahead of the program that writes. */
 		async save(): Promise<void> {
-			for (let tries = 1; ; tries++) {
-				try {
-					mkdirSync(held);
-					return await trySave();
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT" || tries === 10) throw error;
-					await setTimeout(tries * 50);
-				} finally {
-					rmSync(held, { recursive: true, force: true });
+			const alreadyHeld = new Set<string>();
+			mkdirSync(held);
+			try {
+				for (let tries = 1; ; tries++) {
+					try {
+						return await trySave(alreadyHeld);
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== "ENOENT" || tries === 50) throw error;
+					}
 				}
+			} finally {
+				rmSync(held, { recursive: true, force: true });
 			}
 		},
 		close: () => index?.close(),
