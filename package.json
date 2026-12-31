@@ -1,8 +1,36 @@
 {
 	"name": "pi-roam-rivet",
 	"version": "0.0.1",
-	"private": true,
+	"description": "A Pi Roam plugin that gives coding agents their own Rivet Actor computer (agentOS or Docker).",
+	"license": "Apache-2.0",
+	"author": "nebler",
+	"keywords": [
+		"pi-roam",
+		"pi-roam-plugin",
+		"rivet",
+		"rivetkit",
+		"agentos",
+		"sandbox"
+	],
 	"type": "module",
+	"files": [
+		"plugin.json",
+		"plugin.ts",
+		"contract.ts",
+		"server.ts",
+		"worker.ts",
+		"web.tsx",
+		"env.ts",
+		"host-process.ts",
+		"messages.ts",
+		"relay.ts",
+		"computer/",
+		"docs/",
+		"CHANGELOG.md"
+	],
+	"publishConfig": {
+		"access": "public"
+	},
 	"dependencies": {
 		"@earendil-works/pi-durable": "1.11.0",
 		"@rivet-dev/agentos": "0.5.0-rc.7",
