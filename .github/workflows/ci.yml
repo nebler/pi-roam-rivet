@@ -12,6 +12,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "26"
+          node-version: "26.15.1" # the oldest that Pi Roam runs on
       - run: npm ci --ignore-scripts
       - run: npm run check
