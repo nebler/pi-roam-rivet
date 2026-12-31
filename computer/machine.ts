@@ -2,7 +2,7 @@
 // and ripgrep installed. The other kind is in linux.ts.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AgentOs, type AgentOsOptions } from "@rivet-dev/agentos";
+import { AgentOs, type AgentOsOptions, chunkedLocalMountPlugin } from "@rivet-dev/agentos";
 import type { RawAccess } from "rivetkit/db";
 import { ComputerError, HOME } from "./client.ts";
 import { openDisk } from "./disk.ts";
@@ -61,10 +61,14 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 		sidecar: { kind: "explicit", handle: sidecar },
 		mounts: [{
 			path: HOME,
-			plugin: {
-				id: "chunked_local",
-				config: { metadataPath: join(folder, "index.sqlite"), blockRoot: join(folder, "blocks"), chunkSize: 64 * 1024, inlineThreshold: 4096, uid: USER, gid: USER },
-			},
+			plugin: chunkedLocalMountPlugin({
+				metadataPath: join(folder, "index.sqlite"),
+				blockRoot: join(folder, "blocks"),
+				chunkSize: 64 * 1024,
+				inlineThreshold: 4096,
+				uid: USER,
+				gid: USER,
+			}),
 		}],
 		limits: { resources: { maxFilesystemBytes: 2 ** 30, maxInodeCount: 200_000, maxReaddirEntries: 100_000, maxPipes: 1024, maxBlockingReadMs: 86_400_000 } },
 		permissions: { network: "allow" }, // the internet; the host's own localhost stays closed
@@ -108,15 +112,18 @@ export async function startAgentOs(db: RawAccess): Promise<Machine> {
 			});
 			const stop = () => void vm.process.kill(pid).catch(() => {}); // it may have just ended
 			if (signal.aborted) stop();
-			signal.addEventListener("abort", stop, { once: true });
-			return vm.process.wait(pid).then(
-				({ exitCode, exitSignal }) => exitCode ?? 128 + (exitSignal ?? 0),
-				(error) => {
-					if (asComputerError(error).code !== "not_found") throw error;
-					tell(ERR, Buffer.from(`${asComputerError(error).message}\n`)); // no such program
-					return 127;
-				},
-			);
+			else signal.addEventListener("abort", stop, { once: true });
+			return vm.process.wait(pid)
+				.then(
+					({ exitCode, exitSignal }) => exitCode ?? 128 + (exitSignal ?? 0),
+					(error) => {
+						const mapped = asComputerError(error);
+						if (mapped.code !== "not_found") throw error;
+						tell(ERR, Buffer.from(`${mapped.message}\n`)); // no such program
+						return 127;
+					},
+				)
+				.finally(() => signal.removeEventListener("abort", stop));
 		},
 		save: () => inTurn(save),
 		stop: () => running.disposeAsync(),

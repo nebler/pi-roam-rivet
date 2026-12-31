@@ -125,7 +125,8 @@ export async function openDisk(db: RawAccess, folder: string, flush: () => Promi
 	};
 }
 
-/** Not from agentOS's `agentos_fs_block_refs`, which also lists deleted blocks. */
+/** The one place that reads a table agentOS doesn't document, so its version is pinned in package.json (README.md says why we
+ * do it). Not from `agentos_fs_block_refs`, which also lists deleted blocks. */
 function blocksIn(index: DatabaseSync): string[] {
 	return index.prepare("SELECT DISTINCT block_key AS key FROM agentos_fs_chunks").all().map((row) => row.key as string);
 }

@@ -7,7 +7,7 @@ import { posix } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { FileErrorCode, FileInfo } from "@earendil-works/pi-durable/env";
-import type { SandboxActorContext } from "@rivet-dev/sandbox-adapter";
+import type { Sandbox, SandboxActorContext } from "@rivet-dev/sandbox-adapter";
 import { DOCKER_SANDBOX_LABEL, dockerProvider } from "@rivet-dev/sandbox-adapter/docker";
 import type { RawAccess } from "rivetkit/db";
 import { ComputerError, HOME, PART } from "./client.ts";
@@ -15,11 +15,13 @@ import { type Machine, oneByOne } from "./machine.ts";
 import { ALIVE, OUT } from "./wire.ts";
 
 export const CONTAINER_TABLE = "CREATE TABLE IF NOT EXISTS container (id TEXT)"; // one row, whose id is NULL until the container works
-const FILE_CALL_S = 50; // calls wait for each other, so one that hangs must end
-const ANSWER_MAX = 64 * 1024 * 1024; // bytes of one file call's answer, or a program in the container could fill this machine's memory
+const FILE_CALL_TIMEOUT_S = 50; // calls wait for each other, so one that hangs must end
+const ANSWER_MAX = 64 * 1024 * 1024; // cap one file call's output so container code can't exhaust host memory
 
 export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Promise<Machine> {
-	await docker("ps").catch(() => { throw new ComputerError("unknown", "Docker isn't running on the device that runs Pi Roam"); });
+	await docker("ps").catch(() => {
+		throw new ComputerError("unknown", "Docker isn't running on the device that runs Pi Roam");
+	});
 	const image = process.env.COMPUTER_IMAGE; // only for a new container
 	const provider = dockerProvider({ image: image!, cwd: HOME });
 	const [row] = await c.db.execute<{ id: string | null }>("SELECT id FROM container");
@@ -31,10 +33,12 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 		if (!row) await c.db.execute("INSERT INTO container VALUES (NULL)"); // so that deleting the computer looks for one
 	}
 	const id = row?.id ?? (await provider.create(c));
-	let sandbox: Awaited<ReturnType<NonNullable<typeof provider.connect>>>, container: string;
+	let sandbox: Sandbox;
+	let container: string;
 	try {
-		sandbox = await provider.connect(c, id);
-		if (!sandbox) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
+		const connected = await provider.connect(c, id);
+		if (!connected) throw new ComputerError("unknown", "The computer's container was deleted, and its files with it");
+		sandbox = connected;
 		container = await fence(id);
 		if (!row?.id) await c.db.execute("UPDATE container SET id = ?", id); // only now: an image that doesn't work is not kept
 	} catch (error) {
@@ -50,28 +54,43 @@ export async function startLinux(c: SandboxActorContext & { db: RawAccess }): Pr
 			helper = undefined; // the next call starts another
 			throw error;
 		});
-		if (code === 124 || code === 137) throw new ComputerError("unknown", `Killed, or not done after ${FILE_CALL_S} seconds`);
+		if (code === 124 || code === 137) throw new ComputerError("unknown", `Killed, or not done after ${FILE_CALL_TIMEOUT_S} seconds`);
 		if (code === 0) return output;
 		const message = output.subarray(output.lastIndexOf(0) + 1).toString().trim();
 		throw new ComputerError(codeOf(message), message);
 	};
 	const text = async (script: string, ...args: string[]) => (await sh(script, args)).toString();
-	const put = async (into: ">" | ">>", path: string, data: Uint8Array) => void (await sh(`${NO_PIPE}; mkdir -p "$(dirname "$1")"; base64 -d ${into} "$1"`, [path], data));
+	const put = async (into: ">" | ">>", path: string, data: Uint8Array) => {
+		await sh(`${NO_PIPE}; mkdir -p "$(dirname "$1")"; base64 -d ${into} "$1"`, [path], data);
+	};
 
 	const files: Record<string, (args: any, data: Uint8Array) => Promise<unknown>> = {
-		stat: async ({ path, follow }) => entries(follow
-			? await text(`realpath -e "$1" >/dev/null; find -L "$1" -maxdepth 0 ${PRINT}`, path)
-			: await text(`find "$1" -maxdepth 0 ${PRINT}`, path))[0],
+		stat: async ({ path, follow }) => entries(
+			follow
+				? await text(`realpath -e "$1" >/dev/null; find -L "$1" -maxdepth 0 ${PRINT}`, path)
+				: await text(`find "$1" -maxdepth 0 ${PRINT}`, path),
+		)[0],
 		list: async ({ path }) => entries(await text(`find "$1/" -mindepth 1 -maxdepth 1 ${PRINT}`, path)),
 		realpath: async ({ path }) => (await text('realpath -ez "$1"', path)).slice(0, -1),
-		read: ({ path, offset, length }) => sh(`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none`, [path, `${offset}`, `${Math.min(length, PART)}`]),
+		read: ({ path, offset, length }) => sh(
+			`${NO_PIPE}; dd if="$1" skip="$2" count="$3" iflag=skip_bytes,count_bytes bs=64K status=none`,
+			[path, `${offset}`, `${Math.min(length, PART)}`],
+		),
 		write: ({ path }, data) => put(">", path, data),
 		append: ({ path }, data) => put(">>", path, data),
 		truncate: ({ path, size }) => text('file=$(realpath -e "$1"); truncate -s "$2" "$file"', path, `${size}`),
 		mkdir: ({ path, recursive }) => text(`mkdir ${recursive ? "-p" : ""} "$1"`, path),
 		remove: ({ path, recursive, force }) => text(`rm -d ${recursive ? "-r" : ""} ${force ? "-f" : ""} "$1"`, path),
 		rename: ({ from, to }) => text('mv -fT "$1" "$2"', from, to),
-		replace: ({ from, to }) => text(`${NO_PIPE}; if [ -e "$1" ]; then [ -w "$1" ] || { echo "Permission denied: $1" >&2; exit 1; }; chmod --reference="$1" "$2"; fi; mv -fT "$2" "$1"`, to, from),
+		replace: ({ from, to }) => text(
+			[
+				NO_PIPE,
+				'if [ -e "$1" ]; then [ -w "$1" ] || { echo "Permission denied: $1" >&2; exit 1; }; chmod --reference="$1" "$2"; fi',
+				'mv -fT "$2" "$1"',
+			].join("; "),
+			to,
+			from,
+		),
 	};
 
 	const inTurn = oneByOne();
@@ -97,13 +116,17 @@ const docker = async (...args: string[]) => (await promisify(execFile)("docker",
 /** Starting a program in a container takes Docker about 60 ms, and a file call is one. So one helper in there does them all, until the
  * computer sleeps. It is sent the length of the input, a script and the input, and answers with a line: the output and the exit code. */
 function startHelper(container: string) {
-	const child = spawn("docker", ["exec", "--interactive", "--workdir", "/", container, "bash", "-c", HELPER], { stdio: ["pipe", "pipe", "ignore"] });
+	const child = spawn("docker", ["exec", "--interactive", "--workdir", "/", container, "bash", "-c", HELPER], {
+		stdio: ["pipe", "pipe", "ignore"],
+	});
 	for (const part of [child, child.stdin]) part.on("error", () => {}); // then there is no answer either
 	const answers = linesOf(child.stdout);
 	return async (script: string, input: Uint8Array): Promise<{ code: number; output: Buffer }> => {
 		const body = Buffer.from(input).toString("base64");
 		child.stdin.write(`${body.length}\0${script}\0${body}`);
-		const answer = await Promise.race([answers.next(), setTimeout((FILE_CALL_S + 5) * 1000, undefined, { ref: false })]).catch(() => {});
+		const timeout = new AbortController();
+		const timer = setTimeout((FILE_CALL_TIMEOUT_S + 5) * 1000, undefined, { ref: false, signal: timeout.signal }).catch(() => undefined);
+		const answer = await Promise.race([answers.next(), timer]).catch(() => undefined).finally(() => timeout.abort());
 		const [output, code] = answer?.value?.split(" ") ?? [];
 		if (code) return { code: Number(code), output: Buffer.from(output!, "base64") };
 		child.kill();
@@ -111,14 +134,15 @@ function startHelper(container: string) {
 	};
 }
 
-// A body that isn't whole is not used, and if any part is killed the call fails: else half a file could count as saved. Errors come after a zero byte, and only if the script fails.
+// A body that isn't whole is not used, and if any part is killed the call fails: else half a file could count as saved.
+// Errors come after a zero byte, and only if the script fails.
 const HELPER = `
 set -o pipefail
 while IFS= read -r -d '' size && IFS= read -r -d '' script; do
 	body=$(head -c "$size")
 	[ "\${#body}" = "$size" ] || exit
 	(
-		errors=$(timeout -k 1 ${FILE_CALL_S} bash -c "$script" <<< "$body" 2>&1 >&3 3>&-)
+		errors=$(timeout -k 1 ${FILE_CALL_TIMEOUT_S} bash -c "$script" <<< "$body" 2>&1 >&3 3>&-)
 		code=$?
 		[ $code = 0 ] || printf '\\0%s' "$errors"
 		exit $code

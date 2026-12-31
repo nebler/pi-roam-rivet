@@ -178,6 +178,8 @@ test("exec honors inheritEnv and validates cwd and timeout", () => withEnv(async
 	assert.deepEqual(names.sort(), onLinux ? [] : ["HOME", "LOGNAME", "PATH", "PWD", "SHELL", "TMPDIR", "USER"]);
 	assert.equal(getOrThrow(await env.exec(["sh", "-c", "exit 127"], undefined, ctx)).exitCode, 127);
 	for (const inheritEnv of [true, false]) assert.equal(errorCode(await env.exec(["no-such-program"], { inheritEnv }, ctx)), "spawn_error");
+	// Text runs in a shell, so there a missing program is the shell's exit code.
+	for (const inheritEnv of [true, false]) assert.equal(getOrThrow(await env.exec("no-such-program", { inheritEnv }, ctx)).exitCode, 127);
 	assert.equal(errorCode(await env.exec("pwd", { cwd: "missing" }, ctx)), "spawn_error");
 	assert.equal(errorCode(await env.exec("pwd", { timeout: -1 }, ctx)), "timeout");
 }));

@@ -15,13 +15,15 @@ const REPEATABLE = ["stat", "list", "realpath", "read", "run"];
 const PATIENCE_MS = 60_000; // for how long; a killed Rivet needs up to 30 seconds
 
 type Rivet = { endpoint: string; token: string; client: Client<Registry<{ computer: typeof computer }>> };
+type HostMessage = { problem: string } | { endpoint: string; token: string };
+type EngineActor = { actor_id: string; connectable_ts?: number | null; sleep_ts?: number | null; destroy_ts?: number | null };
 
 /** Something the person can do something about, so the chat is told. */
 class Problem extends Error {}
 
-/** The computer was falling asleep, or Rivet had just crashed, and nothing was done with the call. All but the first are Rivet's own words. */
+// RivetKit's handle.fetch() retries actor lifecycle codes for ~6s, which doesn't cover our sleep-save window,
+// `actor_stopped_while_waiting`, `no_nodes`, `request_outcome_unknown`, or restarting a crashed host process (~30s lease).
 const NOT_DONE = [FALLING_ASLEEP, "actor_stopped_while_waiting", "no_nodes"];
-/** Rivet's word for a crash in the middle of a call. */
 const MAYBE_DONE = "request_outcome_unknown";
 
 export class HostProcess {
@@ -43,11 +45,14 @@ export class HostProcess {
 			this.#broken = true; // until it answers
 			const child = fork(this.#program, { env: { ...process.env, STORAGE: this.#storage }, stdio: ["ignore", 2, 2, "ipc"] });
 			this.child = child;
-			child.once("message", ({ problem, endpoint, token }: any) => {
-				if (problem) return reject(new Problem(problem));
+			child.once("message", (msg: HostMessage) => {
+				if ("problem" in msg) return reject(new Problem(msg.problem));
 				this.#broken = false;
-				// Without the names, it would take RIVET_NAMESPACE and RIVET_POOL, which are somebody's own.
-				resolve({ endpoint, token, client: createClient({ endpoint, token, namespace: "default", poolName: "default" }) });
+				// Explicit namespace/pool prevent createClient from reading the user's RIVET_NAMESPACE or RIVET_POOL.
+				const client = createClient<Registry<{ computer: typeof computer }>>({
+					endpoint: msg.endpoint, token: msg.token, namespace: "default", poolName: "default",
+				});
+				resolve({ endpoint: msg.endpoint, token: msg.token, client });
 			});
 			child.once("error", reject);
 			child.once("exit", () => {
@@ -71,21 +76,23 @@ export class HostProcess {
 	sendTo(key: string): Send {
 		return async (op, body, signal) => {
 			const path = `/?op=${encodeURIComponent(op)}`; // not in the path: a chat must not get to `../action/delete`
-			const start = Date.now();
+			const deadline = Date.now() + PATIENCE_MS;
 			const isRepeatable = REPEATABLE.includes(op);
-			const isOver = () => Date.now() > start + PATIENCE_MS;
+			const timedOut = () => Date.now() > deadline;
 			for (;;) {
 				try {
 					const { client } = await this.#connect();
-					const answer = await client.computer.getOrCreate([key]).fetch(path, { method: "POST", body: Buffer.from(body), signal: signal ?? null });
-					if (answer.ok || isOver()) return answer;
+					const answer = await client.computer.getOrCreate([key]).fetch(path, {
+						method: "POST", body: Buffer.from(body), signal: signal ?? null,
+					});
+					if (answer.ok || timedOut()) return answer;
 					const { code } = await answer.clone().json().catch(() => ({}));
 					if (!NOT_DONE.includes(code) && !(isRepeatable && code === MAYBE_DONE)) return answer;
 					await setTimeout(200);
 				} catch (error) {
 					if (signal?.aborted) throw error;
 					if (error instanceof Problem) return Response.json({ code: "unknown", message: error.message }, { status: 400 });
-					if (isRepeatable && !isOver()) {
+					if (isRepeatable && !timedOut()) {
 						await setTimeout(1000);
 						continue;
 					}
@@ -96,10 +103,11 @@ export class HostProcess {
 		};
 	}
 
-	/** Asks Rivet, which wakes nobody. If Rivet can't start, only the next call tries again: a page asks every second. */
+	/** Queries the engine API directly so checking status never wakes the actor. Avoids restarting a broken host on poll. */
 	async state(key: string): Promise<State> {
 		if (this.#rivet === undefined && !this.#broken) void this.#connect().catch(() => {});
-		const rivet = await Promise.race([this.#rivet?.catch(() => undefined), setTimeout(100, "wait" as const)]);
+		if (!this.#rivet) return "unknown";
+		const rivet = await Promise.race([this.#rivet.catch(() => undefined), setTimeout(100, "wait" as const)]);
 		if (rivet === "wait") return "starting";
 		if (rivet === undefined) return "unknown";
 		const actor = await this.#find(rivet, key).catch(() => null);
@@ -116,11 +124,11 @@ export class HostProcess {
 		if (actor) await rivet.client.computer.getForId(actor.actor_id).delete();
 	}
 
-	async #find({ endpoint, token }: Rivet, key: string): Promise<any> {
+	async #find({ endpoint, token }: Rivet, key: string): Promise<EngineActor | undefined> {
 		const url = `${endpoint}/actors?namespace=default&name=computer&key=${encodeURIComponent(key)}`;
 		const response = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
 		if (!response.ok) throw new Error(`Rivet answered ${response.status}`);
-		const { actors } = (await response.json()) as any;
-		return actors.find((actor: any) => actor.destroy_ts == null);
+		const { actors } = (await response.json()) as { actors: EngineActor[] };
+		return actors.find((actor) => actor.destroy_ts == null);
 	}
 }

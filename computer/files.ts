@@ -52,14 +52,17 @@ async function list(vm: AgentOs, path: string): Promise<FileInfo[]> {
 }
 
 const CODES: Record<string, FileErrorCode> = {
-	ENOENT: "not_found", ENOTDIR: "not_directory", EISDIR: "is_directory", EACCES: "permission_denied", EPERM: "permission_denied",
-	EROFS: "permission_denied", EEXIST: "invalid", ENOTEMPTY: "invalid", EINVAL: "invalid", ELOOP: "invalid", ENOSYS: "not_supported", EXDEV: "not_supported",
+	ENOENT: "not_found", ENOTDIR: "not_directory", EISDIR: "is_directory",
+	EACCES: "permission_denied", EPERM: "permission_denied", EROFS: "permission_denied",
+	EEXIST: "invalid", ENOTEMPTY: "invalid", EINVAL: "invalid", ELOOP: "invalid",
+	ENOSYS: "not_supported", EXDEV: "not_supported",
 };
 
 /** agentOS puts the POSIX name into the message. An error without one stays as it is, and actor.ts keeps it from the chat. */
 export function asComputerError(error: any): any {
+	if (error instanceof ComputerError) return error;
 	const text = String(error?.message);
 	if (/ENOSPC|maximum filesystem size/.test(text)) return new ComputerError("unknown", "The computer is full: its files can take 1 GB");
 	const code = CODES[/\bE[A-Z]{3,}\b/.exec(text)?.[0] ?? ""];
-	return code && !(error instanceof ComputerError) ? new ComputerError(code, text.replace(/^sidecar rejected request \d+: /, "")) : error;
+	return code ? new ComputerError(code, text.replace(/^sidecar rejected request \d+: /, "")) : error;
 }

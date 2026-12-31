@@ -9,7 +9,7 @@ import { RivetComputer, type State } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { rivetComputerPlugin } from "./plugin.ts";
 
-const COMPUTER = ["computer"] as const;
+const COMPUTER_FIELDS = ["computer"] as const;
 
 export default defineFacet((_host, self) => {
 	thingPage(self, RivetComputer, {
@@ -18,7 +18,7 @@ export default defineFacet((_host, self) => {
 		views: [],
 		configuration: true,
 		make: { component: Make },
-		settings: { component: Settings, read: COMPUTER },
+		settings: { component: Settings, read: COMPUTER_FIELDS },
 	});
 	composerPart(self, { slot: "footer", part: rivetComputerPlugin.id("state"), component: ChatState });
 	self.contribute(Translations, messages.translations);
@@ -36,7 +36,7 @@ function Make({ onState }: MakeProps<Record<string, never>>) {
 	);
 }
 
-function Settings({ held, workspace, thing, readOnly }: ThingSettingsProps<typeof RivetComputer, typeof COMPUTER>) {
+function Settings({ held, workspace, thing, readOnly }: ThingSettingsProps<typeof RivetComputer, typeof COMPUTER_FIELDS>) {
 	const { t } = useMessages(messages);
 	const state = held.data.computer;
 	return (
@@ -62,7 +62,7 @@ function SessionState({ session, conversation }: { session: SessionId; conversat
 	const { t } = useMessages(messages);
 	const where = useConversationLocation(session, conversation);
 	const machine = where.kind === "ready" ? where.chosen?.machine : undefined;
-	const found = useThing(RivetComputer, session, machine as never, COMPUTER);
+	const found = useThing(RivetComputer, session, machine as never, COMPUTER_FIELDS);
 	if (machine === undefined || found.kind !== "ready") return null;
 	const state = found.held.data.computer;
 	return (
